@@ -271,14 +271,30 @@ class Notices {
 				$conflict_source = __( 'Another active plugin', 'acrossai-mcp-manager' );
 			}
 
+			// Which of the two things happened decides the message. Asking the
+			// guard rather than re-deriving it here is the point: this notice
+			// used to report the takeover from `conflict_detected()` alone, so
+			// an operator who took its advice and opted out still read "this
+			// plugin has taken discovery back" — false by then — above a
+			// suggestion to add the filter they had just added.
+			$taken_over = \AcrossAI_MCP_Manager\Includes\OAuth\DiscoveryConflictGuard::should_take_over();
+
 			$notices[] = array(
 				'id'      => 'acrossai_mcp_manager_oauth_discovery_conflict',
-				'title'   => __( 'Another plugin also serves OAuth discovery', 'acrossai-mcp-manager' ),
-				'message' => sprintf(
-					/* translators: %s: name of the conflicting plugin. */
-					__( '<strong>%s</strong> bundles its own MCP OAuth server, which claims the same <code>/.well-known/oauth-protected-resource</code> and <code>/.well-known/oauth-authorization-server</code> URLs. Its documents advertise a single hardcoded server and no <code>registration_endpoint</code>, so AI assistants could not register against your MCP servers. This plugin has taken discovery back. To opt out, add <code>add_filter( \'acrossai_mcp_manager_take_over_oauth_discovery\', \'__return_false\' );</code>.', 'acrossai-mcp-manager' ),
-					$conflict_source
-				),
+				'title'   => $taken_over
+					? __( 'Another plugin also serves OAuth discovery', 'acrossai-mcp-manager' )
+					: __( 'Another plugin is serving OAuth discovery', 'acrossai-mcp-manager' ),
+				'message' => $taken_over
+					? sprintf(
+						/* translators: %s: name of the conflicting plugin. */
+						__( '<strong>%s</strong> bundles its own MCP OAuth server, which claims the same <code>/.well-known/oauth-protected-resource</code> and <code>/.well-known/oauth-authorization-server</code> URLs. Its documents advertise a single hardcoded server and no <code>registration_endpoint</code>, so AI assistants could not register against your MCP servers. This plugin has taken discovery back. To opt out, add <code>add_filter( \'acrossai_mcp_manager_take_over_oauth_discovery\', \'__return_false\' );</code>.', 'acrossai-mcp-manager' ),
+						$conflict_source
+					)
+					: sprintf(
+						/* translators: %s: name of the conflicting plugin. */
+						__( '<strong>%s</strong> bundles its own MCP OAuth server, which claims the same <code>/.well-known/oauth-protected-resource</code> and <code>/.well-known/oauth-authorization-server</code> URLs. This plugin would normally take those URLs back, but <code>acrossai_mcp_manager_take_over_oauth_discovery</code> is filtered to false on this site, so the other plugin is serving them. Its documents advertise a single hardcoded server and no <code>registration_endpoint</code>, so AI assistants may be unable to register against your MCP servers. Remove that filter to hand discovery back to this plugin.', 'acrossai-mcp-manager' ),
+						$conflict_source
+					),
 				'type'    => 'warning',
 				'source'  => __( 'Connectors/Integrations', 'acrossai-mcp-manager' ),
 			);

@@ -262,6 +262,16 @@ if ( ! function_exists( 'esc_html__' ) ) {
 		return $text;
 	}
 }
+// `Notices::register_shared_notices()` reads this while assembling the
+// connector notices, and it was the only WordPress function missing that
+// stopped the notice list from being buildable in this harness at all. True
+// because the notices that branch on it are about OAuth, which this plugin
+// requires HTTPS for — a false here would exercise the "no TLS" copy instead.
+if ( ! function_exists( 'is_ssl' ) ) {
+	function is_ssl() {
+		return true;
+	}
+}
 
 if ( ! class_exists( 'WP_Error', false ) ) {
 	// phpcs:ignore Squiz.PHP.Eval -- see file docblock (classmap hygiene).
