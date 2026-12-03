@@ -128,8 +128,16 @@ final class DiscoveryHealthCheck {
 			// own MCP OAuth server can win the same rewrite rule and serve a
 			// perfectly well-formed document that advertises ITS server and no
 			// registration endpoint. Verify the document is actually ours.
-			if ( 'good' === $status && 'oauth-authorization-server' === $name
-				&& ! $this->document_is_ours( $response ) ) {
+			//
+			// BOTH documents, because the competing library registers a
+			// SEPARATE rewrite rule for each — `^\.well-known/oauth-protected-resource$`
+			// and `^\.well-known/oauth-authorization-server$` — so it can win
+			// one and lose the other. This used to check the
+			// authorization-server document alone, which meant a site where it
+			// won only the protected-resource route was told both documents
+			// were fine while the one naming the MCP endpoint pointed at a
+			// server the operator never created.
+			if ( 'good' === $status && ! $this->document_is_ours( $name, $response ) ) {
 				$status = 'critical';
 			}
 
@@ -150,23 +158,63 @@ final class DiscoveryHealthCheck {
 	}
 
 	/**
-	 * Is the fetched authorization-server document the one this plugin serves?
+	 * Is the fetched document the one this plugin serves?
 	 *
-	 * Fingerprinted on `registration_endpoint`, which only this plugin emits —
-	 * the competing `wp-media/mcp-oauth` document omits it entirely (that
-	 * omission is precisely why Dynamic Client Registration fails when the
-	 * other implementation wins the route).
+	 * Each document needs its own fingerprint, because the two differ in which
+	 * field gives the answer away.
 	 *
+	 * **authorization-server** — `registration_endpoint`, which only this
+	 * plugin emits. The competing `wp-media/mcp-oauth` document omits it
+	 * entirely, and that omission is precisely why Dynamic Client Registration
+	 * fails when the other implementation wins the route.
+	 *
+	 * **protected-resource** — `resource`, compared against the value this
+	 * plugin would serve right now. Nothing else in that document separates
+	 * the two implementations: `bearer_methods_supported` and
+	 * `scopes_supported` are conventional, and `authorization_servers` is NOT
+	 * usable, because the competing library emits the site's own base URL
+	 * there too:
+	 *
+	 *     'resource'              => get_rest_url( null, 'mcp/mcp-oauth-server' ),
+	 *     'authorization_servers' => [ $base_url ],
+	 *
+	 * Worth recording, because `easy-mcp-ai` fingerprints exactly that field
+	 * against `home_url()` — which answers "did this document come from this
+	 * site at all", catching an edge or CDN interception, but passes a rival
+	 * plugin on the same site. `resource` is the field that actually differs:
+	 * theirs is hardcoded to `mcp/mcp-oauth-server`, ours names a server the
+	 * operator created.
+	 *
+	 * Compared through `protected_resource_document()` rather than against a
+	 * literal, so the two can never drift apart: whatever this plugin would
+	 * serve is what the fetched copy has to match.
+	 *
+	 * @param string                         $name     Short document name from {@see self::DOCUMENTS}.
 	 * @param array<string, mixed>|\WP_Error $response Fetched response.
 	 * @return bool
 	 */
-	private function document_is_ours( $response ): bool {
+	private function document_is_ours( string $name, $response ): bool {
 		if ( is_wp_error( $response ) ) {
 			return false;
 		}
 
 		$decoded = json_decode( (string) wp_remote_retrieve_body( $response ), true );
-		if ( ! is_array( $decoded ) || empty( $decoded['registration_endpoint'] ) ) {
+		if ( ! is_array( $decoded ) ) {
+			return false;
+		}
+
+		if ( 'oauth-protected-resource' === $name ) {
+			if ( empty( $decoded['resource'] ) || ! is_string( $decoded['resource'] ) ) {
+				return false;
+			}
+
+			$ours = DiscoveryController::protected_resource_document();
+
+			return untrailingslashit( $decoded['resource'] )
+				=== untrailingslashit( (string) $ours['resource'] );
+		}
+
+		if ( empty( $decoded['registration_endpoint'] ) ) {
 			return false;
 		}
 
