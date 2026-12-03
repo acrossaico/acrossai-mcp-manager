@@ -262,6 +262,13 @@ if ( ! function_exists( 'esc_html__' ) ) {
 		return $text;
 	}
 }
+// `DiscoveryHealthCheck::build_result()` escapes the document names it
+// interpolates, so its result cannot be built in this harness without it.
+if ( ! function_exists( 'esc_html' ) ) {
+	function esc_html( $text ) {
+		return htmlspecialchars( (string) $text, ENT_QUOTES, 'UTF-8' );
+	}
+}
 // `Notices::register_shared_notices()` reads this while assembling the
 // connector notices, and it was the only WordPress function missing that
 // stopped the notice list from being buildable in this harness at all. True

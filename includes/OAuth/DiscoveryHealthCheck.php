@@ -115,10 +115,11 @@ final class DiscoveryHealthCheck {
 
 		$worst_status = 'good';
 		$failing      = array();
+		$foreign      = array();
 
-		foreach ( self::DOCUMENTS as $name => $path ) {
+		foreach ( $this->documents() as $name => $url ) {
 			$response = wp_safe_remote_get(
-				home_url( $path ),
+				$url,
 				array( 'timeout' => self::FETCH_TIMEOUT )
 			);
 
@@ -137,8 +138,19 @@ final class DiscoveryHealthCheck {
 			// won only the protected-resource route was told both documents
 			// were fine while the one naming the MCP endpoint pointed at a
 			// server the operator never created.
+			//
+			// Recorded separately from the other failures, because it needs a
+			// different ANSWER. Every other `critical` here is the bare-404
+			// acme-challenge fingerprint (see `classify()`), and the advice for
+			// that is "edit your Apache or Nginx config; no WordPress-level fix
+			// exists". A foreign document is the opposite case — HTTP 200, valid
+			// JSON, served by WordPress, just by the wrong plugin — and that
+			// advice is actively wrong for it: it sends the operator into server
+			// config and denies the existence of the WordPress fix this plugin
+			// already ships.
 			if ( 'good' === $status && ! $this->document_is_ours( $name, $response ) ) {
-				$status = 'critical';
+				$status    = 'critical';
+				$foreign[] = $name;
 			}
 
 			if ( self::STATUS_RANK[ $status ] > self::STATUS_RANK[ $worst_status ] ) {
@@ -150,11 +162,52 @@ final class DiscoveryHealthCheck {
 			}
 		}
 
-		$result = $this->build_result( $worst_status, $failing );
+		$result = $this->build_result( $worst_status, $failing, '', $foreign );
 
 		set_transient( self::TRANSIENT_KEY, $result, self::TRANSIENT_TTL );
 
 		return $result;
+	}
+
+	/**
+	 * Every discovery URL this check probes, keyed by short display name.
+	 *
+	 * The two bare paths, plus the RFC 9728 §3.1 path-inserted form for the
+	 * default server — the address `BearerChallengeHeader` actually puts in the
+	 * `WWW-Authenticate` header, and therefore the one a connecting client is
+	 * most likely to fetch. It was previously unprobed: this check tested the
+	 * two addresses a client might guess and skipped the one we tell it to use.
+	 *
+	 * Computed rather than a constant, because the suffix is the default
+	 * server's own route and a constant cannot know it. Built through
+	 * `DiscoveryController::site_origin()` so it is anchored to the domain, not
+	 * to `home_url()` — the subdirectory trap that method documents.
+	 *
+	 * Degrades to the two static paths when the resource cannot be resolved
+	 * (no server row yet, for instance). Probing a URL assembled from an empty
+	 * suffix would fetch the bare path a second time and report it twice.
+	 *
+	 * @since  0.5.0
+	 * @return array<string, string> Display name => absolute URL.
+	 */
+	private function documents(): array {
+		$urls = array();
+
+		foreach ( self::DOCUMENTS as $name => $path ) {
+			$urls[ $name ] = home_url( $path );
+		}
+
+		$origin = DiscoveryController::site_origin();
+		$ours   = DiscoveryController::protected_resource_document();
+		$path   = isset( $ours['resource'] ) ? (string) wp_parse_url( (string) $ours['resource'], PHP_URL_PATH ) : '';
+		$path   = trim( $path, '/' );
+
+		if ( '' !== $origin && '' !== $path ) {
+			$urls['oauth-protected-resource (per server)'] =
+				$origin . '/.well-known/oauth-protected-resource/' . $path;
+		}
+
+		return $urls;
 	}
 
 	/**
@@ -203,7 +256,9 @@ final class DiscoveryHealthCheck {
 			return false;
 		}
 
-		if ( 'oauth-protected-resource' === $name ) {
+		// Matches both the bare path and the per-server path-inserted form:
+		// they serve the same document, so they answer to the same fingerprint.
+		if ( 0 === strpos( $name, 'oauth-protected-resource' ) ) {
 			if ( empty( $decoded['resource'] ) || ! is_string( $decoded['resource'] ) ) {
 				return false;
 			}
@@ -273,9 +328,10 @@ final class DiscoveryHealthCheck {
 	 * @param string        $status  'good' | 'recommended' | 'critical'.
 	 * @param array<string> $failing Display names of failing documents.
 	 * @param string        $summary Optional override for the leading sentence.
+	 * @param array<string> $foreign Display names of documents another plugin served.
 	 * @return array<string, mixed>
 	 */
-	private function build_result( string $status, array $failing, string $summary = '' ): array {
+	private function build_result( string $status, array $failing, string $summary = '', array $foreign = array() ): array {
 		$loopback_caveat = __( 'This check runs from the server to itself. A "Good" result here does not guarantee external clients can reach these documents: a CDN, WAF, or reverse proxy in front of the site can still 404 these paths for external traffic while the loopback bypasses it. Verify with an external <code>curl</code> after any server-config change.', 'acrossai-mcp-manager' );
 
 		if ( '' !== $summary ) {
@@ -287,6 +343,35 @@ final class DiscoveryHealthCheck {
 				esc_html__( 'Both .well-known OAuth discovery documents (oauth-protected-resource and oauth-authorization-server) responded with HTTP 200 and valid JSON.', 'acrossai-mcp-manager' )
 			);
 			$actions     = sprintf( '<p>%s</p>', $loopback_caveat );
+		} elseif ( array() !== $foreign ) {
+			// Another plugin answered. Deliberately handled BEFORE the status
+			// branches below, because this failure shares their `critical`
+			// ranking and nothing else about them: the response was a healthy
+			// 200 of valid JSON, WordPress served it, and no amount of
+			// server-config editing will change which plugin wrote it.
+			$conflict_source = DiscoveryConflictGuard::conflicting_plugin_name();
+
+			$description = sprintf(
+				'<p>%s</p>',
+				'' !== $conflict_source
+					? sprintf(
+						/* translators: 1: comma-separated document list, 2: conflicting plugin name. */
+						esc_html__( 'The following .well-known discovery document(s) responded normally but were served by another plugin, not this one: %1$s. %2$s bundles its own MCP OAuth server and claims the same URLs. Its documents name a server you never created and omit the registration endpoint AI assistants need, so connecting fails at the sign-in step.', 'acrossai-mcp-manager' ),
+						esc_html( implode( ', ', $foreign ) ),
+						esc_html( $conflict_source )
+					)
+					: sprintf(
+						/* translators: %s: comma-separated list of documents served by another plugin. */
+						esc_html__( 'The following .well-known discovery document(s) responded normally but were served by another plugin, not this one: %s. That plugin\'s documents name a server you never created, so connecting fails at the sign-in step.', 'acrossai-mcp-manager' ),
+						esc_html( implode( ', ', $foreign ) )
+					)
+			);
+
+			$actions = sprintf(
+				'<p>%s</p><p>%s</p>',
+				esc_html__( 'This plugin normally takes these URLs back automatically. It has not here, which means either the takeover is switched off on this site (check for the acrossai_mcp_manager_take_over_oauth_discovery filter), or the other plugin no longer responds to it. Deactivating the other plugin, or updating it, resolves it either way.', 'acrossai-mcp-manager' ),
+				$loopback_caveat
+			);
 		} else {
 			$document_list = implode( ', ', $failing );
 
