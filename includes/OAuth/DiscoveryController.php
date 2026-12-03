@@ -170,6 +170,41 @@ final class DiscoveryController {
 			return '';
 		}
 
+		$origin = self::site_origin();
+
+		return '' === $origin ? '' : $origin . '/' . $path_suffix;
+	}
+
+	/**
+	 * This site's `scheme://host[:port]`, with no path.
+	 *
+	 * The one place that knows a `.well-known` URL is anchored to the HOST and
+	 * never to `home_url()`. RFC 9728 §3.1 forms the metadata URL by inserting
+	 * `/.well-known/oauth-protected-resource` between a resource's host and its
+	 * path, so on a site installed in a subdirectory the prefix belongs at the
+	 * domain root and the subdirectory belongs in the suffix — once.
+	 *
+	 * Extracted and made public because the rule was known here and broken
+	 * next door. {@see BearerChallengeHeader} built the same URL with
+	 * `home_url( '/.well-known/…/' . $resource_path )`, which on a
+	 * subdirectory install put the prefix INSIDE the subdirectory and then
+	 * repeated the subdirectory in the suffix:
+	 *
+	 *     sent:     https://site/blog/.well-known/oauth-protected-resource/blog/wp-json/…
+	 *     correct:  https://site/.well-known/oauth-protected-resource/blog/wp-json/…
+	 *
+	 * A client that follows our header might still have resolved the first form
+	 * — WordPress anchors its rewrite rules under the subdirectory — but a
+	 * client that builds the URL itself from the resource identifier, which the
+	 * RFC tells it to do, looks at the domain root and finds nothing there.
+	 *
+	 * Root installs are unaffected: with no path in `home_url()`, the two forms
+	 * are identical, which is why this went unnoticed.
+	 *
+	 * @since  0.5.0
+	 * @return string Origin with no trailing slash, or '' when it cannot be resolved.
+	 */
+	public static function site_origin(): string {
 		$parts = wp_parse_url( home_url() );
 		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
 			return '';
@@ -180,7 +215,7 @@ final class DiscoveryController {
 			$origin .= ':' . (int) $parts['port'];
 		}
 
-		return $origin . '/' . $path_suffix;
+		return $origin;
 	}
 
 	/**
