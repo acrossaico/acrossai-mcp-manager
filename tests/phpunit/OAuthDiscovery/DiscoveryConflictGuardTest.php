@@ -18,6 +18,7 @@ namespace AcrossAI_MCP_Manager\Tests\Unit\OAuthDiscovery;
 
 use AcrossAI_MCP_Manager\Admin\Partials\Notices;
 use AcrossAI_MCP_Manager\Includes\OAuth\DiscoveryConflictGuard;
+use AcrossAI_MCP_Manager\Includes\OAuth\DiscoveryHealthCheck;
 use PHPUnit\Framework\TestCase;
 
 final class DiscoveryConflictGuardTest extends TestCase {
@@ -201,6 +202,87 @@ final class DiscoveryConflictGuardTest extends TestCase {
 			(string) $notice['message'],
 			'With no opt-out the takeover does happen, and the notice exists to explain it.'
 		);
+	}
+
+	/**
+	 * When the takeover did not stick, the notice says so instead of claiming success.
+	 *
+	 * `should_take_over()` reports a DECISION. It cannot report the outcome:
+	 * the takeover works by filtering the other library's own gate, and
+	 * deciding to set that filter says nothing about whether the library still
+	 * reads it. If a future version renames it, we lose silently.
+	 *
+	 * Site Health measures the outcome for real — it fetches the documents and
+	 * checks whose they are. This asserts the notice defers to that measurement
+	 * rather than repeating a claim it cannot support.
+	 */
+	public function test_the_notice_reports_a_takeover_that_did_not_stick(): void {
+		set_transient(
+			DiscoveryHealthCheck::TRANSIENT_KEY,
+			array(
+				'status'                             => 'critical',
+				DiscoveryHealthCheck::RESULT_FOREIGN => array( 'oauth-authorization-server' ),
+			),
+			300
+		);
+
+		$notice = $this->conflict_notice();
+
+		self::assertNotNull( $notice );
+		self::assertStringNotContainsString(
+			'has taken discovery back',
+			(string) $notice['message'],
+			'The last measurement says it did not, so claiming it did is the bug this guards.'
+		);
+		self::assertStringContainsString(
+			'oauth-authorization-server',
+			(string) $notice['message'],
+			'Name which document is still foreign — it is the one fact that narrows the problem.'
+		);
+		self::assertStringContainsString(
+			'had not worked',
+			(string) $notice['message'],
+			'And say plainly that the attempt failed.'
+		);
+	}
+
+	/**
+	 * No cached verdict is not evidence of failure.
+	 *
+	 * The check runs on a five-minute cache and may simply not have run yet.
+	 * Treating "no measurement" as "the takeover failed" would put a scary
+	 * notice on every fresh site, so absence falls back to the decision.
+	 */
+	public function test_no_cached_verdict_leaves_the_takeover_claim_standing(): void {
+		delete_transient( DiscoveryHealthCheck::TRANSIENT_KEY );
+
+		$notice = $this->conflict_notice();
+
+		self::assertNotNull( $notice );
+		self::assertStringContainsString(
+			'has taken discovery back',
+			(string) $notice['message'],
+			'With nothing measured, the decision is all there is to report.'
+		);
+	}
+
+	/**
+	 * A clean verdict does not trigger the failure wording either.
+	 */
+	public function test_a_clean_verdict_leaves_the_takeover_claim_standing(): void {
+		set_transient(
+			DiscoveryHealthCheck::TRANSIENT_KEY,
+			array(
+				'status'                             => 'good',
+				DiscoveryHealthCheck::RESULT_FOREIGN => array(),
+			),
+			300
+		);
+
+		$notice = $this->conflict_notice();
+
+		self::assertNotNull( $notice );
+		self::assertStringContainsString( 'has taken discovery back', (string) $notice['message'] );
 	}
 
 	public function test_the_conflicting_plugin_is_named_for_the_operator(): void {

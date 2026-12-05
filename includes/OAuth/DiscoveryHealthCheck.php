@@ -34,6 +34,14 @@ final class DiscoveryHealthCheck {
 	public const FETCH_TIMEOUT = 5;
 
 	/**
+	 * Key carrying the foreign-document list inside the cached result.
+	 *
+	 * @since 0.5.0
+	 * @var   string
+	 */
+	public const RESULT_FOREIGN = 'acrossai_foreign_documents';
+
+	/**
 	 * Paths served by OAuthRouter, keyed by short display name.
 	 *
 	 * @var array<string, string>
@@ -410,15 +418,54 @@ final class DiscoveryHealthCheck {
 		}
 
 		return array(
-			'label'       => __( 'MCP OAuth discovery documents', 'acrossai-mcp-manager' ),
-			'status'      => $status,
-			'badge'       => array(
+			'label'              => __( 'MCP OAuth discovery documents', 'acrossai-mcp-manager' ),
+			'status'             => $status,
+			'badge'              => array(
 				'label' => __( 'Configuration', 'acrossai-mcp-manager' ),
 				'color' => 'blue',
 			),
-			'description' => $description,
-			'actions'     => $actions,
-			'test'        => self::TEST_KEY,
+			'description'        => $description,
+			'actions'            => $actions,
+			'test'               => self::TEST_KEY,
+
+			// Not part of the Site Health contract — core renders the keys it
+			// knows and ignores the rest. Carried here so a reader can tell WHY
+			// the status is what it is: `critical` alone cannot distinguish a
+			// host intercepting the path from another plugin answering it, and
+			// those are opposite problems. Namespaced so it is obviously ours
+			// if core ever grows a key of its own.
+			self::RESULT_FOREIGN => array_values( $foreign ),
 		);
+	}
+
+	/**
+	 * Which documents another plugin was last measured to be serving.
+	 *
+	 * Reads the cached Site Health result and never probes. The conflict notice
+	 * renders on `admin_notices`, on every admin page load, so it must not
+	 * issue HTTP requests — but it also should not keep asserting a takeover
+	 * that the last real measurement contradicts.
+	 *
+	 * An empty array means one of two things, deliberately not distinguished:
+	 * the check ran and found nothing foreign, or it has not run recently
+	 * enough to have an opinion. Callers treat both as "no evidence against
+	 * the takeover", which is the honest reading — absence of a measurement is
+	 * not a measurement.
+	 *
+	 * The answer is therefore up to {@see self::TRANSIENT_TTL} old. That is the
+	 * right trade: the alternative is a loopback fetch on every admin page
+	 * load, which would cost far more than the staleness.
+	 *
+	 * @since  0.5.0
+	 * @return array<int, string> Display names, empty when there is no evidence.
+	 */
+	public static function last_known_foreign(): array {
+		$cached = get_transient( self::TRANSIENT_KEY );
+
+		if ( ! is_array( $cached ) || empty( $cached[ self::RESULT_FOREIGN ] ) ) {
+			return array();
+		}
+
+		return array_values( array_filter( array_map( 'strval', (array) $cached[ self::RESULT_FOREIGN ] ) ) );
 	}
 }

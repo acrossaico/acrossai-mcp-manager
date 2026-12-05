@@ -271,30 +271,67 @@ class Notices {
 				$conflict_source = __( 'Another active plugin', 'acrossai-mcp-manager' );
 			}
 
-			// Which of the two things happened decides the message. Asking the
-			// guard rather than re-deriving it here is the point: this notice
-			// used to report the takeover from `conflict_detected()` alone, so
-			// an operator who took its advice and opted out still read "this
-			// plugin has taken discovery back" — false by then — above a
-			// suggestion to add the filter they had just added.
+			// Three states, not two, and the third is the one that matters.
+			//
+			// `should_take_over()` reports what this plugin DECIDED. It cannot
+			// report what happened: the takeover works by filtering the other
+			// library's own gate, and that decision confirms nothing about
+			// whether the library still honours it. Site Health does confirm —
+			// it fetches the documents and checks whose they are — so the last
+			// measurement it took is read here rather than the claim being
+			// repeated unchecked.
+			//
+			// This notice used to report the takeover from `conflict_detected()`
+			// alone, which ignored even the opt-out, so an operator who took its
+			// advice still read "this plugin has taken discovery back".
 			$taken_over = \AcrossAI_MCP_Manager\Includes\OAuth\DiscoveryConflictGuard::should_take_over();
+
+			// Read from cache, never probed: this renders on every admin page
+			// load, and a loopback fetch per page would cost far more than the
+			// staleness. No cached verdict means no evidence, treated as
+			// "nothing contradicts the takeover" — absence of a measurement is
+			// not a measurement.
+			$measured_foreign = $taken_over
+				? \AcrossAI_MCP_Manager\Includes\OAuth\DiscoveryHealthCheck::last_known_foreign()
+				: array();
+
+			$contested_urls = __( 'bundles its own MCP OAuth server, which claims the same <code>/.well-known/oauth-protected-resource</code> and <code>/.well-known/oauth-authorization-server</code> URLs.', 'acrossai-mcp-manager' );
+			$what_it_costs  = __( 'Its documents advertise a single hardcoded server and no <code>registration_endpoint</code>, so AI assistants cannot register against your MCP servers.', 'acrossai-mcp-manager' );
+
+			if ( array() !== $measured_foreign ) {
+				$conflict_title   = __( 'Another plugin is still serving OAuth discovery', 'acrossai-mcp-manager' );
+				$conflict_message = sprintf(
+					/* translators: 1: plugin name, 2: sentence naming the contested URLs, 3: comma-separated document names, 4: sentence describing the cost. */
+					__( '<strong>%1$s</strong> %2$s This plugin tried to take them back, and the last check found it had not worked — %3$s still came from the other plugin. %4$s Deactivating or updating the other plugin resolves it. Tools → Site Health has the full check.', 'acrossai-mcp-manager' ),
+					$conflict_source,
+					$contested_urls,
+					implode( ', ', $measured_foreign ),
+					$what_it_costs
+				);
+			} elseif ( $taken_over ) {
+				$conflict_title   = __( 'Another plugin also serves OAuth discovery', 'acrossai-mcp-manager' );
+				$conflict_message = sprintf(
+					/* translators: 1: plugin name, 2: sentence naming the contested URLs, 3: sentence describing the cost. */
+					__( '<strong>%1$s</strong> %2$s %3$s This plugin has taken discovery back. To opt out, add <code>add_filter( \'acrossai_mcp_manager_take_over_oauth_discovery\', \'__return_false\' );</code>.', 'acrossai-mcp-manager' ),
+					$conflict_source,
+					$contested_urls,
+					$what_it_costs
+				);
+			} else {
+				$conflict_title   = __( 'Another plugin is serving OAuth discovery', 'acrossai-mcp-manager' );
+				$conflict_message = sprintf(
+					/* translators: 1: plugin name, 2: sentence naming the contested URLs, 3: sentence describing the cost. */
+					__( '<strong>%1$s</strong> %2$s This plugin would normally take those URLs back, but <code>acrossai_mcp_manager_take_over_oauth_discovery</code> is filtered to false on this site, so the other plugin is serving them. %3$s Remove that filter to hand discovery back to this plugin.', 'acrossai-mcp-manager' ),
+					$conflict_source,
+					$contested_urls,
+					$what_it_costs
+				);
+			}
 
 			$notices[] = array(
 				'id'      => 'acrossai_mcp_manager_oauth_discovery_conflict',
-				'title'   => $taken_over
-					? __( 'Another plugin also serves OAuth discovery', 'acrossai-mcp-manager' )
-					: __( 'Another plugin is serving OAuth discovery', 'acrossai-mcp-manager' ),
-				'message' => $taken_over
-					? sprintf(
-						/* translators: %s: name of the conflicting plugin. */
-						__( '<strong>%s</strong> bundles its own MCP OAuth server, which claims the same <code>/.well-known/oauth-protected-resource</code> and <code>/.well-known/oauth-authorization-server</code> URLs. Its documents advertise a single hardcoded server and no <code>registration_endpoint</code>, so AI assistants could not register against your MCP servers. This plugin has taken discovery back. To opt out, add <code>add_filter( \'acrossai_mcp_manager_take_over_oauth_discovery\', \'__return_false\' );</code>.', 'acrossai-mcp-manager' ),
-						$conflict_source
-					)
-					: sprintf(
-						/* translators: %s: name of the conflicting plugin. */
-						__( '<strong>%s</strong> bundles its own MCP OAuth server, which claims the same <code>/.well-known/oauth-protected-resource</code> and <code>/.well-known/oauth-authorization-server</code> URLs. This plugin would normally take those URLs back, but <code>acrossai_mcp_manager_take_over_oauth_discovery</code> is filtered to false on this site, so the other plugin is serving them. Its documents advertise a single hardcoded server and no <code>registration_endpoint</code>, so AI assistants may be unable to register against your MCP servers. Remove that filter to hand discovery back to this plugin.', 'acrossai-mcp-manager' ),
-						$conflict_source
-					),
+				'title'   => $conflict_title,
+				'message' => $conflict_message,
 				'type'    => 'warning',
 				'source'  => __( 'Connectors/Integrations', 'acrossai-mcp-manager' ),
 			);
