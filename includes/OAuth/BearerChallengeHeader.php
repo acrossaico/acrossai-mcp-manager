@@ -87,8 +87,21 @@ final class BearerChallengeHeader {
 		// the resource's host and its path. Emit that (not the legacy
 		// `?resource=` form) so hosts which construct the URL themselves and
 		// hosts which follow this header both land on the same document.
+		//
+		// Built from the site ORIGIN, not `home_url()`. They differ on a
+		// subdirectory install, and using `home_url()` there put the prefix
+		// inside the subdirectory while the suffix repeated it — see
+		// `DiscoveryController::site_origin()`, which is where that rule was
+		// already written down and where this now reads it from, so the two
+		// cannot disagree again.
 		$resource_path = (string) wp_parse_url( $resource_url, PHP_URL_PATH );
-		$metadata_url  = home_url( '/.well-known/oauth-protected-resource/' . ltrim( $resource_path, '/' ) );
+		$origin        = DiscoveryController::site_origin();
+
+		if ( '' === $origin ) {
+			return $response;
+		}
+
+		$metadata_url = $origin . '/.well-known/oauth-protected-resource/' . ltrim( $resource_path, '/' );
 
 		$header_value = sprintf(
 			'Bearer resource_metadata="%s"',

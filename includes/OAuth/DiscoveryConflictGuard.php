@@ -70,8 +70,46 @@ final class DiscoveryConflictGuard {
 	 * @return void
 	 */
 	public function take_over_discovery(): void {
-		if ( ! self::conflict_detected() ) {
+		if ( ! self::should_take_over() ) {
 			return;
+		}
+
+		// Highest priority so we settle the value last, whatever the other
+		// plugin or the site has already filtered it to.
+		add_filter( 'wpmedia_mcp_oauth_server_enabled', '__return_false', PHP_INT_MAX );
+		add_filter( 'rocket_mcp_oauth_server_enabled', '__return_false', PHP_INT_MAX );
+	}
+
+	/**
+	 * Is this plugin claiming the site's discovery documents?
+	 *
+	 * Both conditions, in one place, because two callers need the same answer
+	 * and used to derive it differently. {@see take_over_discovery()} checked
+	 * the opt-out filter; the admin notice checked only
+	 * {@see conflict_detected()} — so an operator who followed the notice's own
+	 * instruction and opted out kept being told "this plugin has taken
+	 * discovery back", which was by then false, above a suggestion to add the
+	 * filter they had just added.
+	 *
+	 * Re-evaluated per call rather than recorded when `take_over_discovery()`
+	 * ran. The notice renders on `admin_notices`, long after `plugins_loaded`,
+	 * and by then every filter the site registers is in place — so asking again
+	 * is more accurate than remembering, not less.
+	 *
+	 * Answers what this plugin DECIDED, which is not the same as what the other
+	 * implementation then did. The takeover works by filtering
+	 * `wpmedia_mcp_oauth_server_enabled` to false, and nothing here confirms the
+	 * bundled copy still consults that filter — if a future version renames it,
+	 * this keeps returning true while discovery is quietly lost. Verifying the
+	 * outcome means probing the rewrite rules, which is a larger change than the
+	 * bug this method was extracted to fix.
+	 *
+	 * @since  0.5.0
+	 * @return bool
+	 */
+	public static function should_take_over(): bool {
+		if ( ! self::conflict_detected() ) {
+			return false;
 		}
 
 		/**
@@ -81,14 +119,7 @@ final class DiscoveryConflictGuard {
 		 * @param bool $take_over Default true.
 		 * @since 0.9.12
 		 */
-		if ( ! (bool) apply_filters( 'acrossai_mcp_manager_take_over_oauth_discovery', true ) ) {
-			return;
-		}
-
-		// Highest priority so we settle the value last, whatever the other
-		// plugin or the site has already filtered it to.
-		add_filter( 'wpmedia_mcp_oauth_server_enabled', '__return_false', PHP_INT_MAX );
-		add_filter( 'rocket_mcp_oauth_server_enabled', '__return_false', PHP_INT_MAX );
+		return (bool) apply_filters( 'acrossai_mcp_manager_take_over_oauth_discovery', true );
 	}
 
 	/**
