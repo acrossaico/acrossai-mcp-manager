@@ -43,6 +43,7 @@ use AcrossAI_MCP_Manager\Includes\Database\MCPServer\NonConnectableServers;
 use AcrossAI_MCP_Manager\Includes\Database\MCPServer\ServerTypes;
 use AcrossAI_MCP_Manager\Includes\Database\MCPServer\ToolPolicy;
 use AcrossAI_MCP_Manager\Includes\Database\MCPServerAbility\ExposureResolver as MCPServerAbilityExposureResolver;
+use AcrossAI_MCP_Manager\Includes\Database\MCPServerAbility\Query as MCPServerAbilityQuery;
 use AcrossAI_MCP_Manager\Includes\Utilities\MCPServerFieldSanitizer;
 use AcrossAI_MCP_Manager\Public\Discovery\ConnectionMethodRegistry;
 use WP_Error;
@@ -858,7 +859,25 @@ final class QuickConnectController {
 		// response via collect_abilities_summary(), which must see the new
 		// policy), and the `acrossai_mcp_server_policy_changed` fire with
 		// the FR-011 was/now diff all live inside PolicyTransition::apply().
-		PolicyTransition::apply( $server_id, 'expose' );
+		$transition = PolicyTransition::apply( $server_id, 'expose' );
+
+		// FR-015 suppresses the override clear when the policy was ALREADY
+		// 'expose' — correct for a policy endpoint, where setting a value it
+		// already holds should change nothing. It is wrong here. This button
+		// says "Enable all", and a server can sit on 'expose' while carrying
+		// rows that pin individual abilities off; an explicit row beats the
+		// policy in ExposureResolver::resolve_effective(), so those stay
+		// hidden and `enabledForServer` never reaches `total`.
+		//
+		// That strands the operator. Step 5 auto-advances on all-enabled, so
+		// a wizard that cannot reach the count shows a button that returns
+		// 200, changes nothing, and never moves — the silent dead end this
+		// step is supposed to be the easy way past. Clearing the overrides
+		// makes the button mean what it says.
+		if ( empty( $transition['changed'] ) ) {
+			MCPServerAbilityQuery::instance()->delete_items_for_server( $server_id );
+			MCPServerAbilityExposureResolver::reset_request_cache();
+		}
 
 		$scratchpad['abilities_saved'] = true;
 		return $scratchpad;
