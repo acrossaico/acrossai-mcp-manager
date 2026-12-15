@@ -84,6 +84,13 @@ nocache_headers();
 			font-size: 15px;
 			margin-bottom: 4px;
 		}
+		.acrossai-mcp-consent__destination {
+			margin: -16px 0 24px;
+			text-align: center;
+			font-size: 12px;
+			color: #50575e;
+			overflow-wrap: anywhere;
+		}
 		.acrossai-mcp-consent__bullets {
 			margin: 0 0 24px;
 			padding: 0 0 0 20px;
@@ -131,6 +138,25 @@ nocache_headers();
 			);
 			?>
 		</div>
+
+		<?php
+		// Name the destination, not just the client. The heading above is
+		// branding the client asked for; this is where approving actually
+		// sends the authorization code — the one claim on this page the
+		// client cannot choose, because the controller has already checked
+		// it against the URIs registered for this client_id.
+		if ( '' !== ( $params['redirect_uri'] ?? '' ) ) :
+			?>
+			<p class="acrossai-mcp-consent__destination">
+				<?php
+				printf(
+					/* translators: %s: OAuth redirect URI the authorization code is sent to. */
+					esc_html__( 'Approving sends your authorization to %s', 'acrossai-mcp-manager' ),
+					'<code>' . esc_html( $params['redirect_uri'] ) . '</code>'
+				);
+				?>
+			</p>
+		<?php endif; ?>
 
 		<?php if ( ! empty( $branding['permissions_bullets'] ) ) : ?>
 			<p><strong><?php esc_html_e( 'This will allow:', 'acrossai-mcp-manager' ); ?></strong></p>
