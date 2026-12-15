@@ -564,7 +564,17 @@ final class AuthorizationController {
 	}
 
 	/**
-	 * True iff $resource_url names a URL on this site (or loopback for dev).
+	 * True iff $resource_url names an MCP server endpoint on this site (or on
+	 * loopback for dev).
+	 *
+	 * Scheme and host alone are NOT enough. This method used to stop there, so
+	 * `?resource=https://site/wp-json` validated — and the value rides verbatim
+	 * onto the auth code and both tokens, where `TokenValidator` treated the
+	 * stored path as the audience. A grant for a bare prefix was therefore a
+	 * bearer credential for every REST route beneath it (`/wp/v2/users`,
+	 * `/wp/v2/plugins`) as the consenting user, with every MCP-layer gate
+	 * bypassed because the request never reached an MCP route. The path has to
+	 * resolve to one server row for the audience to mean anything.
 	 *
 	 * @param string $resource_url Candidate resource URL from `?resource=` param.
 	 * @return bool
@@ -583,19 +593,28 @@ final class AuthorizationController {
 		$host   = strtolower( (string) $parts['host'] );
 
 		if ( in_array( $host, array( '127.0.0.1', 'localhost', '::1' ), true ) ) {
-			return in_array( $scheme, array( 'http', 'https' ), true );
-		}
+			if ( ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
+				return false;
+			}
+		} else {
+			if ( 'https' !== $scheme ) {
+				// Allow http for local dev where home_url() may be http.
+				$site_parts = wp_parse_url( home_url() );
+				if ( ! is_array( $site_parts ) || strtolower( (string) ( $site_parts['scheme'] ?? '' ) ) !== $scheme ) {
+					return false;
+				}
+			}
 
-		if ( 'https' !== $scheme ) {
-			// Allow http for local dev where home_url() may be http.
-			$site_parts = wp_parse_url( home_url() );
-			if ( ! is_array( $site_parts ) || strtolower( (string) ( $site_parts['scheme'] ?? '' ) ) !== $scheme ) {
+			$site_host = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+			if ( ! hash_equals( $site_host, $host ) ) {
 				return false;
 			}
 		}
 
-		$site_host = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
-		return hash_equals( $site_host, $host );
+		// The path must name a server row. `DiscoveryController::is_known_resource()`
+		// already gates the protected-resource document on the same test, so a
+		// resource that fails here never had metadata to be discovered through.
+		return self::server_id_from_resource( $resource_url ) > 0;
 	}
 
 	/**

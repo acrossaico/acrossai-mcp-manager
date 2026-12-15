@@ -280,11 +280,20 @@ final class TokenValidator {
 	}
 
 	/**
-	 * True iff the request URL falls within the token's resource scope.
+	 * True iff the request URL IS the token's resource.
 	 *
-	 * "Within scope" = the request URL's path starts with the resource's
-	 * path (including exact match). Query strings are ignored; the same
-	 * MCP endpoint may be called with different query args.
+	 * Scheme, host, port and path must all match; only a trailing slash is
+	 * forgiven on either side. Query strings are ignored; the same MCP
+	 * endpoint may be called with different query args.
+	 *
+	 * The path used to be matched as a PREFIX of the request path, which made
+	 * the audience as wide as whatever prefix the client had asked to be
+	 * consented to — a token stored with `https://site/wp-json` authenticated
+	 * its user on every REST route beneath it, this filter being hooked on
+	 * `determine_current_user` for the whole site. There is no legitimate
+	 * sub-path to reach: the MCP HTTP transport registers exactly one route
+	 * per server, so an exact comparison costs nothing and the audience stays
+	 * the one endpoint it names.
 	 *
 	 * @param string $request_url  Current request URL.
 	 * @param string $resource_url Token's stored resource URL.
@@ -318,16 +327,16 @@ final class TokenValidator {
 			return false;
 		}
 
-		// Path must be a prefix of the request path.
+		// Path must match the request path exactly, trailing slash aside.
 		$resource_path = isset( $resource_parts['path'] ) ? rtrim( (string) $resource_parts['path'], '/' ) : '';
-		$request_path  = isset( $request_parts['path'] ) ? (string) $request_parts['path'] : '';
+		$request_path  = isset( $request_parts['path'] ) ? rtrim( (string) $request_parts['path'], '/' ) : '';
 
 		if ( '' === $resource_path ) {
 			// Empty resource path is not permitted — the whole site can't be a valid audience.
 			return false;
 		}
 
-		return $request_path === $resource_path || 0 === strpos( $request_path, $resource_path . '/' );
+		return hash_equals( $resource_path, $request_path );
 	}
 
 	/**
