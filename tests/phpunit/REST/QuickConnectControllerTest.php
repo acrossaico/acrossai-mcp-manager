@@ -368,6 +368,53 @@ final class QuickConnectControllerTest extends WP_UnitTestCase {
 		$this->assertSame( 400, $response->get_status() );
 	}
 
+	/**
+	 * Regression: a throwing activation hook must not escape as a fatal.
+	 *
+	 * `activate_plugin()` fires the target plugin's own activation hook, which
+	 * is third-party code. AcrossAI Abilities Manager 0.0.46 threw there — its
+	 * autoloader was never registered on an activation request, so the first
+	 * autoloaded class it named raised `Error: Class ... not found`. Unguarded,
+	 * that unwinds through the REST dispatcher and PHP's fatal output replaces
+	 * the JSON body, so the wizard surfaces apiFetch's "The response is not a
+	 * valid JSON response" — a message about the transport that says nothing
+	 * about the cause.
+	 *
+	 * A source contract rather than a behavioural test: reaching the call needs
+	 * a real installed-but-inactive plugin on disk whose activation hook throws,
+	 * which the harness has no way to stage. What matters is that the call is
+	 * wrapped and the catch feeds the SAME WP_Error path as a returned error,
+	 * so there is one failure path to reason about rather than two.
+	 *
+	 * @return void
+	 */
+	public function test_install_plugin_catches_a_throwing_activation_hook(): void {
+		$source = (string) file_get_contents(
+			dirname( __DIR__, 3 ) . '/includes/REST/QuickConnectController.php'
+		);
+
+		$this->assertSame(
+			1,
+			preg_match(
+				'/try\s*\{\s*\$activate\s*=\s*activate_plugin\s*\(\s*\$plugin_file\s*\)\s*;\s*\}'
+					. '\s*catch\s*\(\s*\\?Throwable\s+\$e\s*\)\s*\{/s',
+				$source
+			),
+			'activate_plugin() must be wrapped in try/catch( \Throwable ) — a plugin\'s own activation hook is third-party code that can throw.'
+		);
+
+		$this->assertSame(
+			1,
+			preg_match(
+				'/catch\s*\(\s*\\?Throwable\s+\$e\s*\)\s*\{.*?'
+					. '\$activate\s*=\s*new\s+WP_Error\s*\(.*?\}\s*'
+					. 'if\s*\(\s*is_wp_error\s*\(\s*\$activate\s*\)\s*\)/s',
+				$source
+			),
+			'The catch must assign a WP_Error into $activate so it rejoins the single existing failure path.'
+		);
+	}
+
 	// ─────────────────────────────────────────────────────────────────────
 	// write_scratchpad — false-negative regression
 	// ─────────────────────────────────────────────────────────────────────

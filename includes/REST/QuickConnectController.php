@@ -617,7 +617,25 @@ final class QuickConnectController {
 		}
 
 		if ( ! is_plugin_active( $plugin_file ) ) {
-			$activate = activate_plugin( $plugin_file );
+			// The plugin's own activation hook runs inside activate_plugin(),
+			// and that is someone else's code. When it throws — a class its
+			// autoloader never registered being by far the most common cause —
+			// the Error unwinds straight through the REST dispatcher, and PHP's
+			// fatal output replaces the JSON body. The wizard then reports "The
+			// response is not a valid JSON response", which names the symptom
+			// and hides the cause.
+			//
+			// Catching is safe: core writes `active_plugins` AFTER firing the
+			// activation hook, so a throw leaves the plugin inactive either way.
+			// Reporting that is honest, not a paper-over. The real diagnosis
+			// goes to the log, where the file and line are worth having.
+			try {
+				$activate = activate_plugin( $plugin_file );
+			} catch ( \Throwable $e ) {
+				error_log( sprintf( '[acrossai-mcp-manager] activation hook for %s threw: %s in %s:%d', $plugin_file, $e->getMessage(), $e->getFile(), $e->getLine() ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Deliberate diagnostics per file-header error-hygiene policy (internal log only, never surfaced to the client).
+				$activate = new WP_Error( 'acrossai_mcp_quick_connect_activate_threw', 'Activation hook threw.' );
+			}
+
 			if ( is_wp_error( $activate ) ) {
 				error_log( sprintf( '[acrossai-mcp-manager] activate_plugin failed for %s: %s', $plugin_file, $activate->get_error_message() ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Deliberate diagnostics per file-header error-hygiene policy (internal log only, never surfaced to the client).
 				return new WP_Error(
