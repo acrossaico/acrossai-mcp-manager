@@ -43,6 +43,7 @@ use AcrossAI_MCP_Manager\Includes\Database\MCPServer\NonConnectableServers;
 use AcrossAI_MCP_Manager\Includes\Database\MCPServer\ServerTypes;
 use AcrossAI_MCP_Manager\Includes\Database\MCPServer\ToolPolicy;
 use AcrossAI_MCP_Manager\Includes\Database\MCPServerAbility\ExposureResolver as MCPServerAbilityExposureResolver;
+use AcrossAI_MCP_Manager\Includes\Database\MCPServerAbility\Query as MCPServerAbilityQuery;
 use AcrossAI_MCP_Manager\Includes\Utilities\MCPServerFieldSanitizer;
 use AcrossAI_MCP_Manager\Public\Discovery\ConnectionMethodRegistry;
 use WP_Error;
@@ -617,7 +618,25 @@ final class QuickConnectController {
 		}
 
 		if ( ! is_plugin_active( $plugin_file ) ) {
-			$activate = activate_plugin( $plugin_file );
+			// The plugin's own activation hook runs inside activate_plugin(),
+			// and that is someone else's code. When it throws — a class its
+			// autoloader never registered being by far the most common cause —
+			// the Error unwinds straight through the REST dispatcher, and PHP's
+			// fatal output replaces the JSON body. The wizard then reports "The
+			// response is not a valid JSON response", which names the symptom
+			// and hides the cause.
+			//
+			// Catching is safe: core writes `active_plugins` AFTER firing the
+			// activation hook, so a throw leaves the plugin inactive either way.
+			// Reporting that is honest, not a paper-over. The real diagnosis
+			// goes to the log, where the file and line are worth having.
+			try {
+				$activate = activate_plugin( $plugin_file );
+			} catch ( \Throwable $e ) {
+				error_log( sprintf( '[acrossai-mcp-manager] activation hook for %s threw: %s in %s:%d', $plugin_file, $e->getMessage(), $e->getFile(), $e->getLine() ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Deliberate diagnostics per file-header error-hygiene policy (internal log only, never surfaced to the client).
+				$activate = new WP_Error( 'acrossai_mcp_quick_connect_activate_threw', 'Activation hook threw.' );
+			}
+
 			if ( is_wp_error( $activate ) ) {
 				error_log( sprintf( '[acrossai-mcp-manager] activate_plugin failed for %s: %s', $plugin_file, $activate->get_error_message() ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Deliberate diagnostics per file-header error-hygiene policy (internal log only, never surfaced to the client).
 				return new WP_Error(
@@ -840,7 +859,25 @@ final class QuickConnectController {
 		// response via collect_abilities_summary(), which must see the new
 		// policy), and the `acrossai_mcp_server_policy_changed` fire with
 		// the FR-011 was/now diff all live inside PolicyTransition::apply().
-		PolicyTransition::apply( $server_id, 'expose' );
+		$transition = PolicyTransition::apply( $server_id, 'expose' );
+
+		// FR-015 suppresses the override clear when the policy was ALREADY
+		// 'expose' — correct for a policy endpoint, where setting a value it
+		// already holds should change nothing. It is wrong here. This button
+		// says "Enable all", and a server can sit on 'expose' while carrying
+		// rows that pin individual abilities off; an explicit row beats the
+		// policy in ExposureResolver::resolve_effective(), so those stay
+		// hidden and `enabledForServer` never reaches `total`.
+		//
+		// That strands the operator. Step 5 auto-advances on all-enabled, so
+		// a wizard that cannot reach the count shows a button that returns
+		// 200, changes nothing, and never moves — the silent dead end this
+		// step is supposed to be the easy way past. Clearing the overrides
+		// makes the button mean what it says.
+		if ( empty( $transition['changed'] ) ) {
+			MCPServerAbilityQuery::instance()->delete_items_for_server( $server_id );
+			MCPServerAbilityExposureResolver::reset_request_cache();
+		}
 
 		$scratchpad['abilities_saved'] = true;
 		return $scratchpad;

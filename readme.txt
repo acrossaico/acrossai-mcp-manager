@@ -4,7 +4,7 @@ Tags: mcp, ai, mcp-adapter, claude, chatgpt
 Requires at least: 6.9
 Requires PHP: 8.1
 Tested up to: 7.1
-Stable tag: 0.4.9
+Stable tag: 0.4.10
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -240,6 +240,9 @@ Documentation: [acrossai.co/docs](https://acrossai.co/docs/). Every ability, sea
 
 == Upgrade Notice ==
 
+= 0.4.10 =
+Fixes two dead ends in the Quick Connect wizard: "Enable all and continue" could report success while changing nothing and refusing to advance, and a failed plugin activation was reported as an invalid response rather than a failed activation. This release does not change the database, and your servers, connections and abilities are untouched — no reconnecting is needed. If you were stuck mid-setup, reopen Quick Connect and continue from where you were.
+
 = 0.4.9 =
 Adds an Import / Export tab under Settings that copies a server's configuration to another site as a file. This release does not change the database, and nothing changes on your site until you import a file yourself — servers, connections and abilities are untouched and no reconnecting is needed. Exported files carry settings only and never a credential, so clients re-authorise against an imported server; imported servers also stay switched off unless you ask the file to enable them, and your previous setup is saved as a restorable snapshot before every import.
 
@@ -270,6 +273,10 @@ The AcrossAI server is recommended again and preselected in Quick Connect. Exist
 == Changelog ==
 
 The complete release history lives at [acrossai.co/changelog](https://acrossai.co/changelog/).
+
+= 0.4.10 =
+* **Fixed: Quick Connect could not get past "Enable all and continue".** A server can have its abilities set to "expose everything" and still carry rules that switch individual abilities off, and those rules win. The wizard moves on only once every ability is enabled, so on such a server the count never reached the total: the button reported success, changed nothing, and the step would not advance — with nothing on screen explaining why. "Enable all" now clears those rules, so the button does what its label says. Setting the same policy from a server's Abilities tab is unchanged.
+* **Fixed: a failed plugin activation showed "The response is not a valid JSON response".** Quick Connect's step for installing AcrossAI Abilities Manager runs that plugin's own activation code, and when that code fails outright the error replaced the wizard's reply — so the wizard reported a broken response instead of a failed activation. Such a failure is now caught and reported as "Activation failed", with the real cause written to the site's error log where it can be read. The plugin is left switched off either way, which is what was already happening.
 
 = 0.4.9 =
 * **New: copy a server's setup to another site.** Setting a server up is a dozen small decisions — which tools it serves, which connectors may reach it, whether abilities are all exposed or picked one at a time. Making those decisions twice, once on a staging site and again on the live one, was work done by hand. **AcrossAI → Settings → Import / Export** now writes the servers you pick to a `.json` file and reads one back.
