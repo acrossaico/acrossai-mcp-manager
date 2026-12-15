@@ -72,7 +72,9 @@ class AuthExchangeEndpointTest extends WP_UnitTestCase {
 		$data = $resp->get_data();
 		$this->assertNotEmpty( $data['app_password'] );
 		$this->assertSame( $user_id, $data['user_id'] );
-		$this->assertSame( 2592000, $data['expires_in'] );
+		// No `expires_in`: the 2592000 this used to report was never enforced.
+		// See CliLoginKillSwitchTest::test_exchange_response_advertises_no_expiry.
+		$this->assertArrayNotHasKey( 'expires_in', $data );
 		$this->assertSame( 'srv-happy', $data['server_id'] );
 
 		// Both transients deleted.

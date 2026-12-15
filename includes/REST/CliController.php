@@ -6,13 +6,17 @@
  * Singleton + private ctor (A2). Zero hooks in the constructor (A1 /
  * FR-021) — Main::define_public_hooks wires `rest_api_init` via Loader.
  *
- * S2 documented exemption: `__return_true` is acceptable on `/health`
- * (public read), `/auth/start` (bounded mutation; no PII), `/auth/status`
- * (read-only), and `/auth/exchange` (body's `code` IS the auth
- * credential). Defense-in-depth: FR-015 Content-Type allow-list (Q2)
- * rejects missing/unknown headers BEFORE field validation, and Q4
- * session-token server-binding eliminates the cross-server enumeration
- * vector. S8 memory capture queued post-implementation.
+ * S2 documented exemption: the three auth routes carry no authentication —
+ * `/auth/start` is a bounded mutation with no PII, `/auth/status` is
+ * read-only, and the body's `code` IS `/auth/exchange`'s credential. They
+ * are NOT `__return_true` though: `verify_cli_login_enabled` gates all three
+ * on the operator switch, the same switch that gates the consent page, so an
+ * anonymous caller cannot reach a credential-minting flow the operator never
+ * turned on. `/health` stays `__return_true` — plugin discovery, public read.
+ * Defense-in-depth: FR-015 Content-Type allow-list (Q2) rejects
+ * missing/unknown headers BEFORE field validation, and Q4 session-token
+ * server-binding eliminates the cross-server enumeration vector. S8 memory
+ * capture queued post-implementation.
  *
  * @package AcrossAI_MCP_Manager\Includes\REST
  */
@@ -37,7 +41,6 @@ final class CliController {
 	const SESSION_TRANSIENT_PREFIX = 'acrossai_session_';
 	const AUTH_CODE_TTL            = 300;
 	const SESSION_TOKEN_TTL        = 600;
-	const APP_PASSWORD_TTL_INFO    = 2592000;
 
 	/**
 	 * Singleton instance.
@@ -81,7 +84,7 @@ final class CliController {
 			array(
 				'methods'             => 'POST',
 				'callback'            => array( $this, 'handle_auth_start' ),
-				'permission_callback' => '__return_true',
+				'permission_callback' => array( $this, 'verify_cli_login_enabled' ),
 				'args'                => array(
 					'server_id' => array(
 						'type'              => 'string',
@@ -98,7 +101,7 @@ final class CliController {
 			array(
 				'methods'             => 'GET',
 				'callback'            => array( $this, 'handle_auth_status' ),
-				'permission_callback' => '__return_true',
+				'permission_callback' => array( $this, 'verify_cli_login_enabled' ),
 				'args'                => array(
 					'code'   => array(
 						'type'              => 'string',
@@ -130,9 +133,37 @@ final class CliController {
 			array(
 				'methods'             => 'POST',
 				'callback'            => array( $this, 'handle_auth_exchange' ),
-				'permission_callback' => '__return_true',
+				'permission_callback' => array( $this, 'verify_cli_login_enabled' ),
 			)
 		);
+	}
+
+	/**
+	 * `verify_cli_login_enabled` permission callback for the three
+	 * unauthenticated CLI-auth routes.
+	 *
+	 * `acrossai_mcp_npm_login_enabled` is the operator's kill-switch for the
+	 * whole device-grant flow, but until now only the FrontendAuth consent
+	 * page read it — `/auth/start`, `/auth/status` and `/auth/exchange` kept
+	 * issuing codes and minting Application Passwords on a site whose
+	 * operator had switched the feature off. The switch is only load-bearing
+	 * if the REST half honours it too.
+	 *
+	 * Answers with WordPress's own `rest_no_route` envelope rather than a 403:
+	 * a disabled site should look like a site that never shipped the flow, not
+	 * like one advertising a gate worth attacking.
+	 *
+	 * @return true|WP_Error
+	 */
+	public function verify_cli_login_enabled() {
+		if ( ! (bool) get_option( 'acrossai_mcp_npm_login_enabled', false ) ) {
+			return new WP_Error(
+				'rest_no_route',
+				'No route was found matching the URL and request method.',
+				array( 'status' => 404 )
+			);
+		}
+		return true;
 	}
 
 	/**
@@ -397,6 +428,15 @@ final class CliController {
 	 *
 	 * 8-step validation chain + Step 0 Q2 Content-Type allow-list.
 	 *
+	 * The response carries NO `expires_in`. It used to report 2592000 (30
+	 * days) from an `APP_PASSWORD_TTL_INFO` constant that nothing enforced:
+	 * WP-core Application Passwords have no expiry, no sweep ever deleted
+	 * these, and the only way to end one is for a human to revoke it in
+	 * Users → Profile. Advertising a lifetime the credential does not have
+	 * told operators their CLI grants lapse on their own, which is the
+	 * opposite of true. Honesty is the cheap half of the fix; enforcing a real
+	 * TTL would need a scheduled revoker and is a feature, not a patch.
+	 *
 	 * @param WP_REST_Request $request Inbound REST request.
 	 */
 	public function handle_auth_exchange( WP_REST_Request $request ): WP_REST_Response {
@@ -512,7 +552,6 @@ final class CliController {
 					'app_password' => $raw_password,
 					'username'     => (string) $user->user_login,
 					'user_id'      => (int) $stored_user_id,
-					'expires_in'   => self::APP_PASSWORD_TTL_INFO,
 					'server_id'    => $request_server_id,
 				),
 				200
