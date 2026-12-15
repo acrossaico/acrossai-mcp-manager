@@ -399,7 +399,7 @@ final class QuickConnectControllerTest extends WP_UnitTestCase {
 			1,
 			preg_match(
 				'/try\s*\{\s*\$activate\s*=\s*activate_plugin\s*\(\s*\$plugin_file\s*\)\s*;\s*\}'
-					. '\s*catch\s*\(\s*\\?Throwable\s+\$e\s*\)\s*\{/s',
+					. '\s*catch\s*\(\s*\\\\?Throwable\s+\$e\s*\)\s*\{/s',
 				$source
 			),
 			'activate_plugin() must be wrapped in try/catch( \Throwable ) — a plugin\'s own activation hook is third-party code that can throw.'
@@ -408,7 +408,7 @@ final class QuickConnectControllerTest extends WP_UnitTestCase {
 		$this->assertSame(
 			1,
 			preg_match(
-				'/catch\s*\(\s*\\?Throwable\s+\$e\s*\)\s*\{.*?'
+				'/catch\s*\(\s*\\\\?Throwable\s+\$e\s*\)\s*\{.*?'
 					. '\$activate\s*=\s*new\s+WP_Error\s*\(.*?\}\s*'
 					. 'if\s*\(\s*is_wp_error\s*\(\s*\$activate\s*\)\s*\)/s',
 				$source
