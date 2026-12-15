@@ -132,6 +132,32 @@ final class AuthorizationController {
 			);
 		}
 
+		// Connector, admin-approval and Access-Control gates. Lifted out of
+		// this method so the POST handler enforces exactly the same set — the
+		// consent form is not a trust boundary, and a gate that lived only
+		// here was skippable by posting straight to /authorize.
+		self::assert_authorize_gates_or_die( $client, $params );
+
+		self::render_consent( $client, $params );
+		exit;
+	}
+
+	/**
+	 * Apply the connector, admin-approval and Access-Control gates, OR
+	 * redirect/render a refusal and exit.
+	 *
+	 * Shared by GET and POST. The consent screen is rendered by this plugin
+	 * but submitted by the browser, so a gate enforced only on the GET path
+	 * is enforced only against clients that choose to walk through it: a POST
+	 * straight to `/authorize` reached the auth-code mint without ever
+	 * consulting the connector toggle, the admin-approval list or the F015
+	 * role rules. Both handlers call this before anything is issued.
+	 *
+	 * @param ClientRow             $client The client row resolved from the request.
+	 * @param array<string, string> $params Sanitized authorize params.
+	 * @return int The MCP server row id the request resolved to, or 0.
+	 */
+	private static function assert_authorize_gates_or_die( ClientRow $client, array $params ): int {
 		// Server-wide connector gate. Prior to the Settings consolidation this
 		// block was per-slug and guarded by `'' !== $slug_for_settings`, which
 		// meant DCR clients that didn't match Claude/ChatGPT/Grok (e.g. Gemini)
@@ -266,8 +292,7 @@ final class AuthorizationController {
 			}
 		}
 
-		self::render_consent( $client, $params );
-		exit;
+		return $server_id_for_settings;
 	}
 
 	/**
@@ -280,7 +305,13 @@ final class AuthorizationController {
 	public function handle_post(): void {
 		self::apply_rate_limit();
 
-		if ( ! isset( $_POST['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( (string) $_POST['_wpnonce'] ) ), self::NONCE_ACTION ) ) {
+		// The nonce action is derived from the submitted request, so the params
+		// have to be read before the nonce can be checked. Reading is not
+		// acting — nothing below the check runs until it passes.
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified immediately below.
+		$params = self::sanitize_authorize_params( $_POST );
+
+		if ( ! isset( $_POST['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( (string) $_POST['_wpnonce'] ) ), self::nonce_action( $params ) ) ) {
 			MessagePage::render(
 				403,
 				__( 'Session expired', 'acrossai-mcp-manager' ),
@@ -289,9 +320,6 @@ final class AuthorizationController {
 				)
 			);
 		}
-
-		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified above.
-		$params = self::sanitize_authorize_params( $_POST );
 
 		// S9 — re-validate every param from DB, DO NOT trust hidden inputs alone.
 		$client = self::resolve_client_or_die( $params['client_id'], $params['resource'] );
@@ -332,12 +360,17 @@ final class AuthorizationController {
 			self::redirect_error( $params['redirect_uri'], 'invalid_request', 'Missing or invalid authorize_action', $params['state'] );
 		}
 
-		// F032 (T038) — resolve server_id from the RFC 8707 `resource` param at
-		// authorize time (reuse `server_id_from_client_and_resource` — same
-		// route-matching walk already used by the connector-settings gate above).
-		// Persist onto the auth_code so TokenController can inherit it at
+		// The same connector, admin-approval and Access-Control gates the GET
+		// path applies. They used to run only before the consent screen, which
+		// made them advisory: a POST carrying its own params reached the mint
+		// below with none of them consulted.
+		//
+		// F032 (T038) — the gates resolve server_id from the RFC 8707 `resource`
+		// param at authorize time (the same route-matching walk the
+		// connector-settings gate needs), so the auth code is stamped with what
+		// they were evaluated against. TokenController inherits it at
 		// code-exchange without re-parsing the resource URL.
-		$server_id_for_auth_code = self::server_id_from_client_and_resource( $client, $params['resource'] );
+		$server_id_for_auth_code = self::assert_authorize_gates_or_die( $client, $params );
 
 		// Approve — mint an auth code, redirect with code + state + iss.
 		$issued = AuthCodeRepository::create(
@@ -373,6 +406,34 @@ final class AuthorizationController {
 		CacheHeaders::send_no_store();
 		wp_redirect( $callback ); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- Redirect target byte-validated against client's registered URIs.
 		exit;
+	}
+
+	/**
+	 * The consent nonce action for ONE authorization request.
+	 *
+	 * `NONCE_ACTION` on its own is a single action for the whole site, valid
+	 * for a user for as long as the tick lasts and against any request body.
+	 * `handle_post` re-reads client_id, resource and redirect_uri from that
+	 * body, so one token minted on one consent screen approved whatever
+	 * request a later POST happened to carry — a different client, a
+	 * different server, a different PKCE challenge.
+	 *
+	 * Binding the action to the request's own parameters makes the token
+	 * usable only for the consent it was rendered with. The parts are
+	 * length-prefixed so a `|` inside `state` cannot make one request's
+	 * parameters serialize as another's.
+	 *
+	 * @param array<string, string> $params Sanitized authorize params.
+	 * @return string
+	 */
+	private static function nonce_action( array $params ): string {
+		$bound = '';
+		foreach ( array( 'client_id', 'resource', 'redirect_uri', 'code_challenge', 'state' ) as $key ) {
+			$value  = (string) ( $params[ $key ] ?? '' );
+			$bound .= strlen( $value ) . ':' . $value . '|';
+		}
+
+		return self::NONCE_ACTION . '_' . hash( 'sha256', $bound );
 	}
 
 	/**
@@ -691,6 +752,7 @@ final class AuthorizationController {
 		$client_name    = $client->client_name;
 		$current_user   = wp_get_current_user();
 		$post_url       = home_url( '/authorize' );
+		$nonce_action   = self::nonce_action( $params );
 
 		CacheHeaders::send_no_store();
 		header( 'Content-Type: text/html; charset=utf-8' );

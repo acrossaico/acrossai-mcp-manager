@@ -12,6 +12,7 @@
  *   - $current_user      Logged-in WP_User.
  *   - $post_url          URL to POST approve/deny to.
  *   - $connector_icon    Icon URL (may be empty for non-connector-profile clients).
+ *   - $nonce_action      Nonce action bound to THIS authorization request.
  *
  * @package AcrossAI_MCP_Manager
  * @subpackage templates/oauth
@@ -25,6 +26,7 @@ defined( 'ABSPATH' ) || exit;
 /** @var \WP_User $current_user */
 /** @var string $post_url */
 /** @var string $connector_icon */
+/** @var string $nonce_action */
 
 nocache_headers();
 
@@ -168,7 +170,12 @@ nocache_headers();
 		<?php endif; ?>
 
 		<form method="post" action="<?php echo esc_url( $post_url ); ?>">
-			<?php wp_nonce_field( 'acrossai_mcp_manager_oauth_authorize' ); ?>
+			<?php
+			// Bound by the controller to this client_id, resource,
+			// redirect_uri, code_challenge and state — a token minted for one
+			// consent screen cannot approve a different request.
+			wp_nonce_field( $nonce_action );
+			?>
 			<?php foreach ( $params as $key => $value ) : ?>
 				<input type="hidden" name="<?php echo esc_attr( $key ); ?>" value="<?php echo esc_attr( $value ); ?>">
 			<?php endforeach; ?>
