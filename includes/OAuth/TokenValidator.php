@@ -295,6 +295,16 @@ final class TokenValidator {
 	 * per server, so an exact comparison costs nothing and the audience stays
 	 * the one endpoint it names.
 	 *
+	 * Both paths go through `AuthorizationController::rest_route_path()` rather
+	 * than being read off `wp_parse_url()` directly. Two reasons, and the same
+	 * two on either side of the comparison: `?rest_route=` is how a REST route
+	 * is addressed on a plain-permalink site (and WordPress honours it over the
+	 * rewrite even on a pretty one, so the raw path can name a different route
+	 * than the one actually served), and `current_request_url()` builds from the
+	 * raw `REQUEST_URI`, whose dot segments Apache leaves un-collapsed while
+	 * serving the collapsed target. The helper returns '' for either hazard and
+	 * the comparison then fails closed.
+	 *
 	 * @param string $request_url  Current request URL.
 	 * @param string $resource_url Token's stored resource URL.
 	 * @return bool
@@ -328,11 +338,11 @@ final class TokenValidator {
 		}
 
 		// Path must match the request path exactly, trailing slash aside.
-		$resource_path = isset( $resource_parts['path'] ) ? rtrim( (string) $resource_parts['path'], '/' ) : '';
-		$request_path  = isset( $request_parts['path'] ) ? rtrim( (string) $request_parts['path'], '/' ) : '';
+		$resource_path = AuthorizationController::rest_route_path( $resource_url );
+		$request_path  = AuthorizationController::rest_route_path( $request_url );
 
-		if ( '' === $resource_path ) {
-			// Empty resource path is not permitted — the whole site can't be a valid audience.
+		if ( '' === $resource_path || '' === $request_path ) {
+			// Neither the whole site nor an uncomparable path is a valid audience.
 			return false;
 		}
 

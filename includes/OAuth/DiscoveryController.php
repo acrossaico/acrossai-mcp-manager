@@ -186,16 +186,21 @@ final class DiscoveryController {
 	/**
 	 * Does this URL identify an MCP server route registered on this site?
 	 *
-	 * Degrades open when mcp-manager's server table is unavailable (base plugin
-	 * missing, or pre-Feature-021 schema) so discovery keeps working instead of
-	 * 404ing every request.
+	 * Fails CLOSED when mcp-manager's server table is unavailable (base plugin
+	 * missing, or pre-Feature-021 schema). This used to degrade open so
+	 * discovery kept working instead of 404ing every request — but then the
+	 * same missing dependency had this document vouching for any resource on
+	 * the site while `AuthorizationController::is_valid_resource()`, which
+	 * gates consent on the very same `server_id_from_resource()` call, refused
+	 * every one of them. Advertising an audience that cannot then be consented
+	 * to is the worse of the two failures, and only one of them can be right.
 	 *
 	 * @param string $resource_url Candidate resource identifier.
 	 * @return bool
 	 */
 	private static function is_known_resource( string $resource_url ): bool {
 		if ( ! class_exists( '\\AcrossAI_MCP_Manager\\Includes\\Database\\MCPServer\\Query' ) ) {
-			return true;
+			return false;
 		}
 
 		// `server_id_from_resource()` matches on path alone, so pin the origin

@@ -109,7 +109,11 @@ final class AuthorizationController {
 		}
 
 		if ( ! self::is_valid_resource( $params['resource'] ) ) {
-			self::redirect_error( $params['redirect_uri'], 'invalid_target', 'The resource parameter must name a URL on this site.', $params['state'] );
+			// Naming "a URL on this site" sent every operator hunting the host
+			// when the path is what fails: the value has to be one MCP server's
+			// endpoint, which is what the WWW-Authenticate challenge and the
+			// protected-resource document both advertise.
+			self::redirect_error( $params['redirect_uri'], 'invalid_target', 'The resource parameter must name an MCP server endpoint on this site.', $params['state'] );
 		}
 
 		if ( ! is_user_logged_in() ) {
@@ -329,7 +333,7 @@ final class AuthorizationController {
 			self::redirect_error( $params['redirect_uri'], 'invalid_request', 'PKCE S256 required', $params['state'] );
 		}
 		if ( ! self::is_valid_resource( $params['resource'] ) ) {
-			self::redirect_error( $params['redirect_uri'], 'invalid_target', 'Invalid resource', $params['state'] );
+			self::redirect_error( $params['redirect_uri'], 'invalid_target', 'The resource parameter must name an MCP server endpoint on this site.', $params['state'] );
 		}
 		if ( ! is_user_logged_in() ) {
 			// Unlike GET (which bounces to wp-login and resumes), a POST's
@@ -637,6 +641,14 @@ final class AuthorizationController {
 	 * bypassed because the request never reached an MCP route. The path has to
 	 * resolve to one server row for the audience to mean anything.
 	 *
+	 * The loopback allowance is likewise scoped to a site that is ITSELF on
+	 * loopback. It never compared the host to the site at all, so
+	 * `http://localhost/wp-json/<ns>/<route>` was a consentable audience on a
+	 * production site — inert, because no request to that production site ever
+	 * carries a loopback host, but still a grant naming a host that is not this
+	 * site. A developer whose `home_url()` is `http://localhost:8080` keeps the
+	 * cross-loopback-host latitude the allowance was added for.
+	 *
 	 * @param string $resource_url Candidate resource URL from `?resource=` param.
 	 * @return bool
 	 */
@@ -653,7 +665,13 @@ final class AuthorizationController {
 		$scheme = strtolower( (string) $parts['scheme'] );
 		$host   = strtolower( (string) $parts['host'] );
 
-		if ( in_array( $host, array( '127.0.0.1', 'localhost', '::1' ), true ) ) {
+		$loopback_hosts = array( '127.0.0.1', 'localhost', '::1' );
+		$site_host      = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+
+		if ( in_array( $host, $loopback_hosts, true ) ) {
+			if ( ! in_array( $site_host, $loopback_hosts, true ) ) {
+				return false;
+			}
 			if ( ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
 				return false;
 			}
@@ -666,7 +684,6 @@ final class AuthorizationController {
 				}
 			}
 
-			$site_host = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
 			if ( ! hash_equals( $site_host, $host ) ) {
 				return false;
 			}
@@ -880,19 +897,26 @@ final class AuthorizationController {
 	 * absent (base plugin missing or pre-Feature-021), returns 0 so callers
 	 * can degrade cleanly instead of PHP-fatal.
 	 *
+	 * Matches the server route EXACTLY (trailing slash aside). A sub-path used
+	 * to resolve too, on the assumption that an MCP transport may address one.
+	 * It may not: `HttpTransport::register_routes()` registers a single route
+	 * per server. The allowance instead handed `is_valid_resource()` a whole
+	 * subtree of consentable audiences — and since neither side of the audience
+	 * comparison normalizes dot segments, `…/<route>/../../../wp-admin/admin-ajax.php`
+	 * resolved to a server row here and then byte-matched a request whose raw
+	 * `REQUEST_URI` carried the same segments, which Apache leaves un-collapsed
+	 * while serving the collapsed target. `rest_route_path()` closes that half;
+	 * this one removes the subtree it was reached through.
+	 *
 	 * @param string $resource_url The `?resource=` query parameter (already validated by is_valid_resource).
 	 * @return int Server row id, or 0 if not resolvable.
 	 * @since 0.5.2 (F007)
 	 */
 	public static function server_id_from_resource( string $resource_url ): int {
-		if ( '' === $resource_url ) {
-			return 0;
-		}
-		$resource_path = (string) wp_parse_url( $resource_url, PHP_URL_PATH );
+		$resource_path = self::rest_route_path( $resource_url );
 		if ( '' === $resource_path ) {
 			return 0;
 		}
-		$resource_path = rtrim( $resource_path, '/' );
 
 		if ( ! class_exists( '\\AcrossAI_MCP_Manager\\Includes\\Database\\MCPServer\\Query' ) ) {
 			return 0;
@@ -909,16 +933,79 @@ final class AuthorizationController {
 			if ( '' === $route ) {
 				continue;
 			}
-			$server_url  = rest_url( trailingslashit( $namespace ) . $route );
-			$server_path = rtrim( (string) wp_parse_url( $server_url, PHP_URL_PATH ), '/' );
+			$server_path = self::rest_route_path( rest_url( trailingslashit( $namespace ) . $route ) );
 			if ( '' === $server_path ) {
 				continue;
 			}
-			if ( $resource_path === $server_path || 0 === strpos( $resource_path, $server_path . '/' ) ) {
+			if ( hash_equals( $server_path, $resource_path ) ) {
 				return (int) $server_row->id;
 			}
 		}
 		return 0;
+	}
+
+	/**
+	 * The REST route path a URL identifies, in the one form both sides of an
+	 * audience comparison can be byte-compared in — or '' when the URL cannot
+	 * be compared safely at all.
+	 *
+	 * Two things the raw `path` component gets wrong:
+	 *
+	 *  - Plain permalinks. `rest_url()` returns
+	 *    `https://site/?rest_route=/<ns>/<route>`, whose path is just `/`. Read
+	 *    the path alone and every server row became unresolvable on that
+	 *    configuration, so `/authorize` answered `invalid_target` for every
+	 *    request and OAuth was unavailable outright. WordPress itself resolves
+	 *    `rest_route` from `$_GET` ahead of the rewrite's own query var, so it
+	 *    is read first here too: on a pretty-permalink site
+	 *    `/wp-json/<ns>/<route>?rest_route=/wp/v2/users` serves the CORE route,
+	 *    and the path alone would have named the MCP one.
+	 *  - Dot segments. `TokenValidator::current_request_url()` builds from the
+	 *    raw `REQUEST_URI`, which Apache leaves un-collapsed while serving the
+	 *    collapsed target, so `…/<route>/../../../wp-admin/admin-ajax.php` could
+	 *    byte-match a stored resource carrying the same segments. Nothing
+	 *    legitimate sends them, so a `.` or `..` segment makes the URL
+	 *    incomparable rather than something to collapse and then trust.
+	 *
+	 * @param string $url Absolute or root-relative URL.
+	 * @return string Route path without a trailing slash, or '' when unusable.
+	 * @since 0.4.11
+	 */
+	public static function rest_route_path( string $url ): string {
+		if ( '' === $url ) {
+			return '';
+		}
+
+		$parts = wp_parse_url( $url );
+		if ( ! is_array( $parts ) ) {
+			return '';
+		}
+
+		$path = isset( $parts['path'] ) ? (string) $parts['path'] : '';
+
+		if ( ! empty( $parts['query'] ) ) {
+			$query = array();
+			wp_parse_str( (string) $parts['query'], $query );
+			if ( isset( $query['rest_route'] ) && is_string( $query['rest_route'] ) && '' !== $query['rest_route'] ) {
+				$path = '/' . ltrim( $query['rest_route'], '/' );
+			}
+		}
+
+		$path = rtrim( $path, '/' );
+		if ( '' === $path ) {
+			return '';
+		}
+
+		// Decode BEFORE splitting, not per segment: the server decodes before it
+		// collapses the path while `REQUEST_URI` keeps the escapes, so both
+		// `%2e%2e` and a separator smuggled in as `%2f` have to be seen.
+		foreach ( explode( '/', rawurldecode( $path ) ) as $segment ) {
+			if ( '.' === $segment || '..' === $segment ) {
+				return '';
+			}
+		}
+
+		return $path;
 	}
 
 	/**
