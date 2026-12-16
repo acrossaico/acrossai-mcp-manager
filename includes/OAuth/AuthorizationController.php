@@ -736,23 +736,43 @@ final class AuthorizationController {
 			? ConnectorProfileRegistry::instance()->get_profile( $client->connector_slug )
 			: null;
 
+		// An unattributed client gets a FIXED heading. It used to be built
+		// from `client_name`, so a registration that called itself "Claude"
+		// still headed this page with "Claude wants to connect to your
+		// site" — the same sentence the real profile renders, in the
+		// identical wording, missing only an icon nobody is looking for.
+		// Self-declared text is not allowed to be the subject of our
+		// sentence; it is shown below as what the client calls itself,
+		// labelled, where no claim of ours stands behind it.
 		$branding = null !== $profile
 			? $profile->get_consent_branding()
 			: array(
-				'heading'             => sprintf(
-					/* translators: %s: client name */
-					__( '%s wants to connect to your site', 'acrossai-mcp-manager' ),
-					'' !== $client->client_name ? $client->client_name : __( 'An application', 'acrossai-mcp-manager' )
-				),
+				'heading'             => __( 'An application wants to connect to your site', 'acrossai-mcp-manager' ),
 				'subtitle'            => __( 'This will allow the application to access the MCP tools you have exposed on this server.', 'acrossai-mcp-manager' ),
 				'permissions_bullets' => array(),
 			);
 
 		$connector_icon = null !== $profile ? $profile->get_icon_url() : '';
-		$client_name    = $client->client_name;
-		$current_user   = wp_get_current_user();
-		$post_url       = home_url( '/authorize' );
-		$nonce_action   = self::nonce_action( $params );
+		// Rendered only for an unattributed client, and only as a quoted,
+		// labelled claim — never as the heading.
+		$client_name = null === $profile ? $client->client_name : '';
+
+		// The host the authorization code actually leaves to. Naming the raw
+		// redirect_uri was not enough: a reader scanning
+		// `https://claude.ai@evil.test/cb` sees `claude.ai`, while the
+		// userinfo delimiter makes the host `evil.test` — which is where the
+		// code goes. `wp_parse_url()` answers the same question the HTTP
+		// client will, so the template leads with its answer. Empty only for
+		// a URI with no authority at all, where the template falls back to
+		// the full string.
+		$redirect_host = '';
+		if ( '' !== ( $params['redirect_uri'] ?? '' ) ) {
+			$redirect_host = (string) wp_parse_url( (string) $params['redirect_uri'], PHP_URL_HOST );
+		}
+
+		$current_user = wp_get_current_user();
+		$post_url     = home_url( '/authorize' );
+		$nonce_action = self::nonce_action( $params );
 
 		CacheHeaders::send_no_store();
 		header( 'Content-Type: text/html; charset=utf-8' );
@@ -902,26 +922,25 @@ final class AuthorizationController {
 	}
 
 	/**
-	 * F024 helper — for a DCR-registered client (connector_slug empty),
-	 * walk the registered profiles asking `matches_dcr_client` until one
-	 * claims it. Returns the slug of the first claiming profile or ''.
+	 * F024 helper — for a DCR-registered client (connector_slug empty), ask
+	 * the registry which profile the registration belongs to.
+	 *
+	 * This used to walk the profiles here with its own copy of the rule,
+	 * taking the first that claimed the redirect_uri SET. That is the same
+	 * any-member match the registration endpoint used, so a registration
+	 * carrying a vendor callback and a stranger's was read as the vendor's
+	 * at BOTH ends — and tightening only the endpoint would have left this
+	 * one handing the slug straight back. One rule, in
+	 * `ConnectorProfileRegistry::attribute_dcr_client()`, asked from both.
 	 *
 	 * @param ClientRow $client The client row being consulted.
 	 * @return string
 	 */
 	private static function infer_slug_from_dcr_client( ClientRow $client ): string {
-		$profiles = ConnectorProfileRegistry::instance()->get_profiles();
-		if ( empty( $profiles ) ) {
-			return '';
-		}
-		$redirect_uris = $client->decoded_redirect_uris();
-		$name          = (string) $client->client_name;
-		foreach ( $profiles as $profile ) {
-			if ( $profile->matches_dcr_client( $name, $redirect_uris ) ) {
-				return $profile->get_slug();
-			}
-		}
-		return '';
+		return ConnectorProfileRegistry::instance()->attribute_dcr_client(
+			(string) $client->client_name,
+			$client->decoded_redirect_uris()
+		);
 	}
 
 	/**

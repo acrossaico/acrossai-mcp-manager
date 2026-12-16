@@ -487,11 +487,16 @@ final class ClientRegistrationController {
 				$new_client_id = SecretsVault::random_hex( 16 );
 			}
 
-			// F024 attribution — match the DCR client against every
-			// registered connector profile by (client_name, redirect_uris).
-			// First match wins; no match preserves the previous empty-string
-			// behavior. Fixes the disconnect where DCR-registered Claude
-			// clients did not participate in per-connector settings gating.
+			// F024 attribution — ask the registry which connector profile
+			// this registration belongs to. The walk used to live here and
+			// took the first profile that claimed the redirect_uri SET, which
+			// every profile does when ANY member is vendor-owned: a
+			// registration listing `https://claude.ai/api/mcp/auth_callback`
+			// next to `https://attacker.test/cb` was persisted as `claude`,
+			// and /authorize then sent the code to attacker.test under
+			// Anthropic's branding. `attribute_dcr_client()` requires every
+			// URI to be the profile's own, and is shared with /authorize so
+			// the rule cannot be re-decided there.
 			//
 			// Deliberately NOT gated on `is_slug_enabled_on_server()`, unlike
 			// admin credential generation above (FR-004). Registering is not
@@ -502,13 +507,7 @@ final class ClientRegistrationController {
 			// during discovery, before any user has consented to anything, and
 			// surface as a broken connector rather than a disabled one. The
 			// refusal belongs at /authorize, where a human is present to read it.
-			$attributed_slug = '';
-			foreach ( ConnectorProfileRegistry::instance()->get_profiles() as $profile ) {
-				if ( $profile->matches_dcr_client( $client_name, $redirect_uris ) ) {
-					$attributed_slug = $profile->get_slug();
-					break;
-				}
-			}
+			$attributed_slug = ConnectorProfileRegistry::instance()->attribute_dcr_client( $client_name, $redirect_uris );
 
 			$row_id = ClientRepository::create(
 				array(
