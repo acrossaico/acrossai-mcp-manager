@@ -7,11 +7,15 @@
  *
  * Available variables (set by the controller):
  *   - $params            Sanitized authorize params.
- *   - $client_name       Human-readable client name.
+ *   - $client_name       The name the client calls ITSELF. Empty unless the
+ *                        client is unattributed — self-declared text, so it
+ *                        is rendered as a quoted claim and never as a heading.
  *   - $branding          Result of $profile->get_consent_branding() OR default.
  *   - $current_user      Logged-in WP_User.
  *   - $post_url          URL to POST approve/deny to.
  *   - $connector_icon    Icon URL (may be empty for non-connector-profile clients).
+ *   - $redirect_host     Host parsed out of the redirect_uri — the destination.
+ *   - $nonce_action      Nonce action bound to THIS authorization request.
  *
  * @package AcrossAI_MCP_Manager
  * @subpackage templates/oauth
@@ -25,6 +29,8 @@ defined( 'ABSPATH' ) || exit;
 /** @var \WP_User $current_user */
 /** @var string $post_url */
 /** @var string $connector_icon */
+/** @var string $redirect_host */
+/** @var string $nonce_action */
 
 nocache_headers();
 
@@ -84,6 +90,36 @@ nocache_headers();
 			font-size: 15px;
 			margin-bottom: 4px;
 		}
+		.acrossai-mcp-consent__selfname {
+			text-align: center;
+			color: #50575e;
+			font-size: 13px;
+			margin: -16px 0 24px;
+			overflow-wrap: anywhere;
+		}
+		.acrossai-mcp-consent__destination {
+			background: #f6f7f7;
+			border: 1px solid #dcdcde;
+			border-radius: 4px;
+			padding: 12px;
+			text-align: center;
+			margin: 0 0 24px;
+			font-size: 13px;
+			color: #50575e;
+		}
+		.acrossai-mcp-consent__destination-host {
+			display: block;
+			color: #1d2327;
+			font-size: 18px;
+			font-weight: 600;
+			margin: 4px 0;
+			overflow-wrap: anywhere;
+		}
+		.acrossai-mcp-consent__destination-uri {
+			display: block;
+			font-size: 12px;
+			overflow-wrap: anywhere;
+		}
 		.acrossai-mcp-consent__bullets {
 			margin: 0 0 24px;
 			padding: 0 0 0 20px;
@@ -121,6 +157,24 @@ nocache_headers();
 		<h1 class="acrossai-mcp-consent__heading"><?php echo esc_html( $branding['heading'] ); ?></h1>
 		<p class="acrossai-mcp-consent__subtitle"><?php echo esc_html( $branding['subtitle'] ); ?></p>
 
+		<?php
+		// The client's own name for itself, set by the controller only when
+		// no connector profile claimed this client. Quoted and attributed to
+		// the application, because it is a claim the application made and
+		// nothing on this site has checked it.
+		if ( '' !== $client_name ) :
+			?>
+			<p class="acrossai-mcp-consent__selfname">
+				<?php
+				printf(
+					/* translators: %s: the name the OAuth client submitted for itself. */
+					esc_html__( 'It calls itself %s. This site has not verified that name.', 'acrossai-mcp-manager' ),
+					'“' . esc_html( $client_name ) . '”'
+				);
+				?>
+			</p>
+		<?php endif; ?>
+
 		<div class="acrossai-mcp-consent__site">
 			<strong><?php echo esc_html( get_bloginfo( 'name' ) ); ?></strong>
 			<?php
@@ -132,6 +186,36 @@ nocache_headers();
 			?>
 		</div>
 
+		<?php
+		// Name the destination, not just the client. The heading above is
+		// branding the client asked for; this is where approving actually
+		// sends the authorization code — the one claim on this page the
+		// client cannot choose, because the controller has already checked
+		// it against the URIs registered for this client_id.
+		//
+		// The HOST leads, at the same weight as the site name above, because
+		// the full URI alone could still be read wrong: `claude.ai` in
+		// `https://claude.ai@evil.test/cb` is userinfo, and the code lands at
+		// `evil.test`. $redirect_host is what wp_parse_url() — and the HTTP
+		// client — resolves. The full URI stays below it for the path and
+		// query, now as supporting detail rather than the only answer.
+		if ( '' !== ( $params['redirect_uri'] ?? '' ) ) :
+			?>
+			<div class="acrossai-mcp-consent__destination">
+				<?php esc_html_e( 'Approving sends your authorization to', 'acrossai-mcp-manager' ); ?>
+				<strong class="acrossai-mcp-consent__destination-host">
+					<?php
+					// A URI with no authority component (no host to parse)
+					// falls back to the whole string — never to nothing.
+					echo esc_html( '' !== $redirect_host ? $redirect_host : $params['redirect_uri'] );
+					?>
+				</strong>
+				<?php if ( '' !== $redirect_host ) : ?>
+					<code class="acrossai-mcp-consent__destination-uri"><?php echo esc_html( $params['redirect_uri'] ); ?></code>
+				<?php endif; ?>
+			</div>
+		<?php endif; ?>
+
 		<?php if ( ! empty( $branding['permissions_bullets'] ) ) : ?>
 			<p><strong><?php esc_html_e( 'This will allow:', 'acrossai-mcp-manager' ); ?></strong></p>
 			<ul class="acrossai-mcp-consent__bullets">
@@ -142,7 +226,12 @@ nocache_headers();
 		<?php endif; ?>
 
 		<form method="post" action="<?php echo esc_url( $post_url ); ?>">
-			<?php wp_nonce_field( 'acrossai_mcp_manager_oauth_authorize' ); ?>
+			<?php
+			// Bound by the controller to this client_id, resource,
+			// redirect_uri, code_challenge and state — a token minted for one
+			// consent screen cannot approve a different request.
+			wp_nonce_field( $nonce_action );
+			?>
 			<?php foreach ( $params as $key => $value ) : ?>
 				<input type="hidden" name="<?php echo esc_attr( $key ); ?>" value="<?php echo esc_attr( $value ); ?>">
 			<?php endforeach; ?>

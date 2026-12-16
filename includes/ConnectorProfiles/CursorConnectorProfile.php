@@ -239,7 +239,7 @@ final class CursorConnectorProfile extends \AcrossAI_MCP_Manager\Includes\Connec
 	/**
 	 * Claim DCR-registered clients that are Cursor.
 	 *
-	 * Three checks, strongest evidence first, per
+	 * Two checks, both on the redirect URI, per
 	 * ARC-DCR-ATTRIBUTION-BY-REDIRECT-HOST:
 	 *
 	 *   1. Redirect URI host is Cursor-owned — covers the web / Cursor Agents
@@ -249,25 +249,25 @@ final class CursorConnectorProfile extends \AcrossAI_MCP_Manager\Includes\Connec
 	 *      host match would be far too broad, so this matches port AND path
 	 *      as well — which makes it *narrower* than a host match, not looser,
 	 *      and so consistent with the spirit of that decision.
-	 *   3. Whole-word `cursor` in the self-declared client_name. Weakest and
-	 *      last, and never `str_contains`.
 	 *
-	 * If Cursor ever moves off port 8787, check 2 stops firing and attribution
-	 * degrades to check 3 rather than breaking outright.
+	 * The third check — whole-word `cursor` in the self-declared client_name
+	 * — is gone. The name is free text the registering client chooses, so it
+	 * handed this slug, and its consent branding, to anything that asked for
+	 * it by name, while skipping the OTHER bucket's approval gate. If Cursor
+	 * ever moves off port 8787, check 2 stops firing and attribution degrades
+	 * to OTHER, where an administrator approves the client, rather than back
+	 * to a name anyone can claim.
 	 *
-	 * @param string             $client_name   DCR-submitted client_name.
+	 * @param string             $client_name   DCR-submitted client_name. Not consulted — see above.
 	 * @param array<int, string> $redirect_uris DCR-submitted redirect_uris.
 	 * @return bool
 	 * @since 0.9.2
 	 */
-	public function matches_dcr_client( string $client_name, array $redirect_uris ): bool {
+	public function matches_dcr_client( string $client_name, array $redirect_uris ): bool { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- Attribution is host-based; the self-declared name is not evidence of identity.
 		if ( self::dcr_matches_by_host( $redirect_uris, self::DCR_HOSTS ) ) {
 			return true;
 		}
-		if ( self::matches_desktop_loopback( $redirect_uris ) ) {
-			return true;
-		}
-		return (bool) preg_match( '/\bcursor\b/i', $client_name );
+		return self::matches_desktop_loopback( $redirect_uris );
 	}
 
 	/**

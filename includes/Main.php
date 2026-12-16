@@ -396,6 +396,17 @@ final class Main {
 		// callback never fires at all. See the Backfill class docblock.
 		\AcrossAI_MCP_Manager\Includes\Database\Clients\Backfill::maybe_run();
 
+		// The CLI device-grant switch an older activator seeded ON. Here for
+		// the same B68 reason as the two one-shots above — WordPress skips
+		// activation hooks on a plugin UPDATE, and every site that activated
+		// <= 0.4.10 holds the seeded `1` — and AFTER the CliAuthLog table in
+		// the loop above, because it reads that table for evidence that the
+		// flow is in real use before touching an operator's setting. Gated on
+		// a recorded outcome, so this is one option read per admin load once
+		// the site has been examined. See the class docblock for why a value
+		// the activator wrote cannot be told apart from one an operator saved.
+		\AcrossAI_MCP_Manager\Includes\CliLoginSeedRemediation::maybe_run();
+
 		// F095 — flush rewrites once per version. Activation flushes, but a
 		// plugin UPDATE does not fire activation hooks, so without this the
 		// five OAuth routes 404 after upgrade until someone re-saves

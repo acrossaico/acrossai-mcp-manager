@@ -50,12 +50,13 @@ trait ServerFixtureTrait {
 	 * @return void
 	 */
 	private function reset_fixtures(): void {
-		$GLOBALS['acrossai_test_home_url']       = 'https://example.test';
-		$GLOBALS['acrossai_test_rewrite_rules']  = array();
-		$GLOBALS['acrossai_test_filters']        = array();
-		$GLOBALS['acrossai_test_filter_returns'] = array();
-		$GLOBALS['acrossai_test_options']        = array();
-		$GLOBALS['acrossai_test_flush_count']    = 0;
+		$GLOBALS['acrossai_test_home_url']         = 'https://example.test';
+		$GLOBALS['acrossai_test_plain_permalinks'] = false;
+		$GLOBALS['acrossai_test_rewrite_rules']    = array();
+		$GLOBALS['acrossai_test_filters']          = array();
+		$GLOBALS['acrossai_test_filter_returns']   = array();
+		$GLOBALS['acrossai_test_options']          = array();
+		$GLOBALS['acrossai_test_flush_count']      = 0;
 		unset( $GLOBALS['acrossai_test_status_header'] );
 		unset( $_GET['resource'] );
 
