@@ -190,6 +190,53 @@ class Notices {
 			);
 		}
 
+		// The CLI device-grant switch an older activator seeded ON, and what
+		// the one-time remediation decided about it. Every site that activated
+		// <= 0.4.10 holds that seeded `1`, and a `1` the activator wrote cannot
+		// be told apart from a `1` an operator saved — so the remediation
+		// narrows the setting only where nothing can break, and BOTH outcomes
+		// are announced here. The notice is the part that reaches an operator
+		// either way; without it a changed setting is just an unexplained
+		// regression.
+		//
+		// One admin page load behind the remediation itself: `admin_menu`
+		// (where the vendor memoizes this list) runs before `admin_init` (where
+		// the one-shot runs), so the first load after an upgrade records the
+		// outcome and the second shows the card. Both are persistent until
+		// dismissed, so nothing is missed.
+		$cli_seed_state   = \AcrossAI_MCP_Manager\Includes\CliLoginSeedRemediation::state();
+		$cli_settings_url = admin_url( 'admin.php?page=acrossai-settings&tab=mcp' );
+
+		if ( \AcrossAI_MCP_Manager\Includes\CliLoginSeedRemediation::STATE_DISABLED === $cli_seed_state
+			&& ! (bool) get_option( 'acrossai_mcp_npm_login_enabled', false ) ) {
+			$notices[] = array(
+				'id'      => 'acrossai_mcp_manager_cli_login_switched_off',
+				'title'   => __( 'CLI connections have been switched off', 'acrossai-mcp-manager' ),
+				'message' => __( 'Older versions of this plugin turned <strong>Allow CLI connections via npm / npx</strong> on automatically when the plugin was activated, without asking. While it is on, anyone can start a connection request against this site and any logged-in user — any role, not just administrators — can be led into approving it, which hands the requester an Application Password carrying that user\'s permissions. This site had never completed a CLI connection, so this update switched the setting off. Nothing that was working should stop working. If you do use the <code>npx</code> CLI, turn it back on under Settings → AcrossAI → MCP.', 'acrossai-mcp-manager' ),
+				'type'    => 'warning',
+				'source'  => __( 'MCP Manager', 'acrossai-mcp-manager' ),
+				'action'  => array(
+					'label' => __( 'Open MCP settings', 'acrossai-mcp-manager' ),
+					'url'   => $cli_settings_url,
+				),
+			);
+		}
+
+		if ( \AcrossAI_MCP_Manager\Includes\CliLoginSeedRemediation::STATE_KEPT === $cli_seed_state
+			&& (bool) get_option( 'acrossai_mcp_npm_login_enabled', false ) ) {
+			$notices[] = array(
+				'id'      => 'acrossai_mcp_manager_cli_login_seeded_on',
+				'title'   => __( 'CLI connections were enabled by default — review them', 'acrossai-mcp-manager' ),
+				'message' => __( 'Older versions of this plugin turned <strong>Allow CLI connections via npm / npx</strong> on automatically when the plugin was activated, without asking. While it is on, anyone can start a connection request against this site and any logged-in user — any role, not just administrators — can be led into approving it, which hands the requester an Application Password carrying that user\'s permissions. This site has completed at least one CLI connection, so the setting was left alone rather than breaking a working install. If you no longer use the <code>npx</code> CLI, switch it off under Settings → AcrossAI → MCP, and review what has been issued under <strong>Users → Profile → Application Passwords</strong>.', 'acrossai-mcp-manager' ),
+				'type'    => 'warning',
+				'source'  => __( 'MCP Manager', 'acrossai-mcp-manager' ),
+				'action'  => array(
+					'label' => __( 'Open MCP settings', 'acrossai-mcp-manager' ),
+					'url'   => $cli_settings_url,
+				),
+			);
+		}
+
 		// ── F095: OAuth operational warnings ────────────────────────────────
 		// Ported from the companion. Each is a soft warning about a hosting
 		// condition that silently degrades OAuth rather than breaking it

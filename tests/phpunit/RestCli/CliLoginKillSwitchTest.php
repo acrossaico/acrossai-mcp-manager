@@ -170,14 +170,18 @@ class CliLoginKillSwitchTest extends WP_UnitTestCase {
 	}
 
 	/**
-	 * No `expires_in` on the exchange envelope.
+	 * `expires_in` stays on the exchange envelope.
 	 *
-	 * It reported 2592000 from a constant nothing enforced: WP-core
-	 * Application Passwords never expire and no sweep deleted these, so the
-	 * field told operators their CLI grants lapse on their own when only a
-	 * manual revoke ends one.
+	 * It was briefly dropped as "honest" — nothing enforces it, WP-core
+	 * Application Passwords never expire, and only a manual revoke ends one.
+	 * But it is a PUBLISHED response field: `contracts/auth-exchange.md`
+	 * documents it and the external `@acrossai/mcp-manager` npm package reads
+	 * it, neither of which this plugin can update in lockstep. Removing a
+	 * field from a shipped contract is a break, not a fix; the fix was to
+	 * document it as a rotation hint. The doc assertion below is the half that
+	 * keeps the two from drifting apart again, in either direction.
 	 */
-	public function test_exchange_response_advertises_no_expiry(): void {
+	public function test_exchange_response_keeps_the_published_expires_in(): void {
 		update_option( 'acrossai_mcp_npm_login_enabled', 1 );
 		\AcrossAI_MCP_Manager\Includes\Database\MCPServer\Query::instance()->add_item(
 			array( 'server_name' => 'Honest', 'server_slug' => 'srv-honest', 'is_enabled' => 1 )
@@ -199,6 +203,22 @@ class CliLoginKillSwitchTest extends WP_UnitTestCase {
 		$resp = $this->dispatch( 'POST', '/auth/exchange', array( 'code' => $code, 'server_id' => 'srv-honest' ) );
 
 		$this->assertSame( 200, $resp->get_status() );
-		$this->assertArrayNotHasKey( 'expires_in', $resp->get_data() );
+		$this->assertSame( CliController::APP_PASSWORD_TTL_INFO, $resp->get_data()['expires_in'] );
+
+		$contract = (string) file_get_contents(
+			dirname( __DIR__, 3 ) . '/specs/006-rest-cli-auth/contracts/auth-exchange.md'
+		);
+
+		$this->assertStringContainsString(
+			'"expires_in": ' . CliController::APP_PASSWORD_TTL_INFO,
+			$contract,
+			'The published contract and the response envelope must agree on expires_in.'
+		);
+
+		$this->assertStringContainsString(
+			'Informational only',
+			$contract,
+			'The contract must not promise an expiry nothing enforces.'
+		);
 	}
 }

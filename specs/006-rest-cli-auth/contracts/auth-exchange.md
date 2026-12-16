@@ -38,7 +38,7 @@
 | `app_password` | `string` | Element 0 of `WP_Application_Passwords::create_new_application_password()` return (R4) — raw password, spaces included |
 | `username` | `string` | `$user->user_login` from `get_userdata( $user_id )` |
 | `user_id` | `int` | from the validated transient |
-| `expires_in` | `int` | always `2592000` (30 days — WP-core default) |
+| `expires_in` | `int` | always `2592000` (`CliController::APP_PASSWORD_TTL_INFO`). **Informational only** — a 30-day rotation hint, NOT an enforced lifetime. WP-core Application Passwords never expire, nothing revokes this one, and only a human revoke in Users → Profile ends it. |
 | `server_id` | `string` | echoed from the validated request body |
 
 ## Validation chain (FR-006, order is load-bearing)

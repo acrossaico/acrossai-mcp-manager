@@ -193,6 +193,14 @@ class Activator {
 		// documented default a fiction. The stored default is now the
 		// absence of a row, which `get_option( …, false )` and
 		// register_setting()'s `false` both read as disabled.
+		//
+		// Dropping the seed fixes fresh installs and NOTHING ELSE — every site
+		// that ever activated an older build still holds the seeded `1`, and an
+		// upgrade does not re-run this file. The one-shot below is what reaches
+		// those sites. It runs here for a reactivation and on `admin_init` for
+		// an in-place update; after the CliAuthLog table above, because it reads
+		// that table for evidence of real use.
+		CliLoginSeedRemediation::maybe_run();
 
 		flush_rewrite_rules();
 	}

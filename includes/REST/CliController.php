@@ -41,6 +41,7 @@ final class CliController {
 	const SESSION_TRANSIENT_PREFIX = 'acrossai_session_';
 	const AUTH_CODE_TTL            = 300;
 	const SESSION_TOKEN_TTL        = 600;
+	const APP_PASSWORD_TTL_INFO    = 2592000;
 
 	/**
 	 * Singleton instance.
@@ -428,14 +429,17 @@ final class CliController {
 	 *
 	 * 8-step validation chain + Step 0 Q2 Content-Type allow-list.
 	 *
-	 * The response carries NO `expires_in`. It used to report 2592000 (30
-	 * days) from an `APP_PASSWORD_TTL_INFO` constant that nothing enforced:
-	 * WP-core Application Passwords have no expiry, no sweep ever deleted
-	 * these, and the only way to end one is for a human to revoke it in
-	 * Users → Profile. Advertising a lifetime the credential does not have
-	 * told operators their CLI grants lapse on their own, which is the
-	 * opposite of true. Honesty is the cheap half of the fix; enforcing a real
-	 * TTL would need a scheduled revoker and is a feature, not a patch.
+	 * `expires_in` is INFORMATIONAL and nothing enforces it. WP-core
+	 * Application Passwords have no expiry, no sweep deletes these, and the
+	 * only way to end one is a human revoke in Users → Profile — so the
+	 * 2592000 reported here is a rotation hint, not a lifetime. It is kept
+	 * because it is a published response field: `contracts/auth-exchange.md`
+	 * documents it and the external `@acrossai/mcp-manager` npm package reads
+	 * it, so dropping it breaks clients this plugin does not ship and cannot
+	 * update. The honest half of the fix is naming it a hint in the contract;
+	 * enforcing a real TTL needs a scheduled revoker and is a feature, not a
+	 * patch — and silently expiring credentials that work today would break
+	 * live CLI installs.
 	 *
 	 * @param WP_REST_Request $request Inbound REST request.
 	 */
@@ -552,6 +556,7 @@ final class CliController {
 					'app_password' => $raw_password,
 					'username'     => (string) $user->user_login,
 					'user_id'      => (int) $stored_user_id,
+					'expires_in'   => self::APP_PASSWORD_TTL_INFO,
 					'server_id'    => $request_server_id,
 				),
 				200
