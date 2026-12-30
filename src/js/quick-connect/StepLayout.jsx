@@ -55,6 +55,15 @@ const StepLayout = ( {
 	// element inside the content pane so keyboard-only users land in the
 	// right place.
 	useEffect( () => {
+		// Step navigation is pushState-based (useWizardRouter), so the
+		// document keeps whatever scroll offset the PREVIOUS step left
+		// behind — and every step's Continue button sits at the bottom of a
+		// long pane. Land on the next step and the progress bar + header are
+		// already above the fold, so the step looks like it starts
+		// mid-content. Reloading only "fixed" it because a real page load
+		// starts at the top. Reset it ourselves on every step change.
+		window.scrollTo( 0, 0 );
+
 		if ( ! contentRef.current ) {
 			return;
 		}
@@ -62,7 +71,10 @@ const StepLayout = ( {
 			'input, button, select, textarea, [tabindex]:not([tabindex="-1"]), [role="radio"]'
 		);
 		if ( focusable ) {
-			focusable.focus();
+			// preventScroll — focus() otherwise scrolls the target into view
+			// and undoes the scrollTo above on any step whose first control
+			// is not at the very top of the pane.
+			focusable.focus( { preventScroll: true } );
 		}
 	}, [ step ] );
 
