@@ -55,6 +55,9 @@ trait ServerFixtureTrait {
 		$GLOBALS['acrossai_test_filters']        = array();
 		$GLOBALS['acrossai_test_filter_returns'] = array();
 		$GLOBALS['acrossai_test_options']        = array();
+		// Cleared per test: the health-check verdict is cached in a transient,
+		// and a verdict left behind would decide a later test's notice copy.
+		$GLOBALS['acrossai_test_transients']     = array();
 		$GLOBALS['acrossai_test_flush_count']    = 0;
 		unset( $GLOBALS['acrossai_test_status_header'] );
 		unset( $_GET['resource'] );

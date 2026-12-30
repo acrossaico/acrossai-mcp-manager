@@ -262,6 +262,46 @@ if ( ! function_exists( 'esc_html__' ) ) {
 		return $text;
 	}
 }
+// `DiscoveryHealthCheck::build_result()` escapes the document names it
+// interpolates, so its result cannot be built in this harness without it.
+if ( ! function_exists( 'esc_html' ) ) {
+	function esc_html( $text ) {
+		return htmlspecialchars( (string) $text, ENT_QUOTES, 'UTF-8' );
+	}
+}
+
+// Transients. `DiscoveryHealthCheck` caches its verdict in one, and the
+// conflict notice reads that cache to avoid claiming a takeover the last real
+// measurement contradicts — so the notice cannot be assembled here without
+// them. Expiry is ignored: no test turns the clock forward, and honouring it
+// would mean faking time rather than reading a store.
+if ( ! function_exists( 'get_transient' ) ) {
+	function get_transient( $key ) {
+		return $GLOBALS['acrossai_test_transients'][ $key ] ?? false;
+	}
+}
+if ( ! function_exists( 'set_transient' ) ) {
+	function set_transient( $key, $value, $expiration = 0 ) {
+		$GLOBALS['acrossai_test_transients'][ $key ] = $value;
+		return true;
+	}
+}
+if ( ! function_exists( 'delete_transient' ) ) {
+	function delete_transient( $key ) {
+		unset( $GLOBALS['acrossai_test_transients'][ $key ] );
+		return true;
+	}
+}
+// `Notices::register_shared_notices()` reads this while assembling the
+// connector notices, and it was the only WordPress function missing that
+// stopped the notice list from being buildable in this harness at all. True
+// because the notices that branch on it are about OAuth, which this plugin
+// requires HTTPS for — a false here would exercise the "no TLS" copy instead.
+if ( ! function_exists( 'is_ssl' ) ) {
+	function is_ssl() {
+		return true;
+	}
+}
 
 if ( ! class_exists( 'WP_Error', false ) ) {
 	// phpcs:ignore Squiz.PHP.Eval -- see file docblock (classmap hygiene).
