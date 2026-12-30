@@ -161,6 +161,81 @@ final class ConnectorProfileRegistry {
 	}
 
 	/**
+	 * Decide which connector profile a Dynamic Client Registration belongs
+	 * to, or '' for none.
+	 *
+	 * The ONE place that answers this question. Both the registration
+	 * endpoint (which persists the verdict as `connector_slug`) and
+	 * /authorize (which re-derives it for rows that carry no slug) call
+	 * here, because a rule applied at only one of them is not applied: a
+	 * registration refused a slug and then handed it back at authorize time
+	 * would be no refusal at all.
+	 *
+	 * A profile claims a registration only when it claims EVERY redirect URI
+	 * in it. `matches_dcr_client()` answers for a SET, and every shipped
+	 * profile answers "yes" when any one member is vendor-owned, so a
+	 * registration listing a vendor callback alongside a stranger's was
+	 * attributed to the vendor: `{"redirect_uris":["https://claude.ai/api/
+	 * mcp/auth_callback","https://attacker.test/cb"]}` became `claude`, and
+	 * /authorize then accepted `attacker.test` as the request's
+	 * redirect_uri, because it is a member of the registered set. The code
+	 * left for the stranger while the consent screen wore Anthropic's icon
+	 * and the OTHER bucket's mandatory admin approval never ran.
+	 *
+	 * Asking per-URI closes that without weakening anything honest: a vendor
+	 * registers its own callbacks and nobody else's, so every URI is its
+	 * own. One foreign URI anywhere in the set now drops the whole
+	 * registration into OTHER, where an administrator signs it off.
+	 *
+	 * @since 0.4.11
+	 *
+	 * @param string             $client_name   DCR-submitted client_name.
+	 * @param array<int, string> $redirect_uris DCR-submitted redirect_uris.
+	 * @return string Slug of the claiming profile, or '' when none claims it.
+	 */
+	public function attribute_dcr_client( string $client_name, array $redirect_uris ): string {
+		foreach ( $this->get_profiles() as $profile ) {
+			if ( self::claims_every_redirect_uri( $profile, $client_name, $redirect_uris ) ) {
+				return $profile->get_slug();
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * Whether a profile claims each redirect URI on its own.
+	 *
+	 * Every URI is put to `matches_dcr_client()` as a one-element set, so a
+	 * profile needs no new method to take part. An empty list claims
+	 * nothing: no callback is no evidence.
+	 *
+	 * @since 0.4.11
+	 *
+	 * @param AbstractConnectorProfile $profile       Profile being asked.
+	 * @param string                   $client_name   DCR-submitted client_name.
+	 * @param array<int, string>       $redirect_uris DCR-submitted redirect_uris.
+	 * @return bool
+	 */
+	private static function claims_every_redirect_uri( AbstractConnectorProfile $profile, string $client_name, array $redirect_uris ): bool {
+		$considered = 0;
+		foreach ( $redirect_uris as $uri ) {
+			if ( '' === $uri ) {
+				// A blank entry carries no host to judge, so it cannot be
+				// vendor-owned either. Refuse rather than skip — skipping
+				// would judge `["", "https://attacker.test/cb"]` on the
+				// members that parse, which is the shape of the hole this
+				// method exists to close.
+				return false;
+			}
+			++$considered;
+			if ( ! $profile->matches_dcr_client( $client_name, array( $uri ) ) ) {
+				return false;
+			}
+		}
+		return $considered > 0;
+	}
+
+	/**
 	 * Contribute the five built-in profiles. Wired to the registration filter
 	 * by `Includes\Main::define_public_hooks()` (A1 — classes never hook
 	 * themselves).

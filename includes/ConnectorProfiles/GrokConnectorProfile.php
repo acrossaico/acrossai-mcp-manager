@@ -268,13 +268,11 @@ final class GrokConnectorProfile extends \AcrossAI_MCP_Manager\Includes\Connecto
 	 * @param array<int, string> $redirect_uris DCR-submitted redirect_uris.
 	 * @return bool
 	 */
-	public function matches_dcr_client( string $client_name, array $redirect_uris ): bool {
-		if ( self::dcr_matches_by_host( $redirect_uris, self::DCR_HOSTS ) ) {
-			return true;
-		}
-		// Name-only fallback — whole-word `grok` match. No `xai` fallback
-		// since the two-letter root is too fragile.
-		return (bool) preg_match( '/\bgrok\b/i', $client_name );
+	public function matches_dcr_client( string $client_name, array $redirect_uris ): bool { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- Attribution is host-based; the self-declared name is not evidence of identity.
+		// Host only. The name-only fallback that used to sit here let any DCR
+		// client calling itself "Grok" inherit this slug and its consent
+		// branding, and skip the OTHER bucket's approval gate.
+		return self::dcr_matches_by_host( $redirect_uris, self::DCR_HOSTS );
 	}
 
 	/**

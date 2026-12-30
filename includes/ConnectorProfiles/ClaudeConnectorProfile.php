@@ -198,28 +198,26 @@ final class ClaudeConnectorProfile extends \AcrossAI_MCP_Manager\Includes\Connec
 
 	/**
 	 * Claim DCR-registered clients whose redirect URIs point at an
-	 * Anthropic-owned host. Host matching is preferred over the previous
-	 * substring-on-client-name check because the client_name is
-	 * self-declared free text — a redirect URI at `claude.ai` is a much
-	 * stronger identity signal.
+	 * Anthropic-owned host. The redirect URI is the one part of a DCR
+	 * registration an impostor cannot pick freely — it is where the
+	 * authorization code actually lands — so it decides this on its own.
 	 *
-	 * As a fallback, we still substring-match the client_name for the edge
-	 * case where a DCR registration ships without an explicit host we
-	 * recognize (e.g., a wrapper client using a proxy callback). Kept
-	 * intentionally narrow — no `anthropic` fallback since that string
-	 * could show up in a third-party OpenAI-competitor's client_name.
+	 * There is deliberately no client_name fallback any more. `client_name`
+	 * is self-declared free text, so any DCR client that called itself
+	 * "Claude" inherited this slug, with it Claude's consent-screen
+	 * branding, and skipped the unknown-client approval gate that the OTHER
+	 * bucket exists to apply. A client we cannot place by host now lands in
+	 * OTHER, where an administrator signs it off before /authorize
+	 * completes. That includes Claude Code's loopback callbacks: an
+	 * Anthropic surface we cannot recognise by host is a DCR_HOSTS entry to
+	 * add, never a name to trust.
 	 *
-	 * @param string             $client_name   DCR-submitted client_name.
+	 * @param string             $client_name   DCR-submitted client_name. Not consulted — see above.
 	 * @param array<int, string> $redirect_uris DCR-submitted redirect_uris.
 	 * @return bool
 	 */
-	public function matches_dcr_client( string $client_name, array $redirect_uris ): bool {
-		if ( self::dcr_matches_by_host( $redirect_uris, self::DCR_HOSTS ) ) {
-			return true;
-		}
-		// Name-only fallback — trimmed regex ensures 'claude' appears as a
-		// standalone token, not embedded in another brand's name.
-		return (bool) preg_match( '/\bclaude\b/i', $client_name );
+	public function matches_dcr_client( string $client_name, array $redirect_uris ): bool { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- Attribution is host-based; the self-declared name is not evidence of identity.
+		return self::dcr_matches_by_host( $redirect_uris, self::DCR_HOSTS );
 	}
 
 	/**

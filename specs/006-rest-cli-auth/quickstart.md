@@ -139,7 +139,7 @@ echo "expires_in:   $EXPIRES_IN"
 **Expected**:
 - `app_password` is a 24-char string with spaces (WP-core format, e.g. `abcd 1234 efgh 5678 ijkl 9012`).
 - `username` is your admin login.
-- `expires_in` is exactly `2592000` (30 days).
+- `expires_in` is exactly `2592000` (a 30-day rotation hint — informational only; nothing expires the credential, see `contracts/auth-exchange.md`).
 - `server_id` is echoed back.
 
 ✅ **SC-004 verified**: `expires_in: 2592000`.

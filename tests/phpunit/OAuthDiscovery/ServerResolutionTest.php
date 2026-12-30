@@ -113,11 +113,11 @@ final class ServerResolutionTest extends TestCase {
 		);
 	}
 
-	public function test_resource_resolution_matches_sub_paths_of_a_server_route(): void {
+	public function test_resource_resolution_does_not_match_a_sub_path_of_a_server_route(): void {
 		self::assertSame(
-			2,
+			0,
 			AuthorizationController::server_id_from_resource( 'https://example.test/wp-json/mcp/testing-servers/messages' ),
-			'MCP transports may address sub-paths of the server route.'
+			'HttpTransport registers one route per server, so a sub-path names no server — and resolving it handed is_valid_resource() a whole consentable subtree.'
 		);
 	}
 

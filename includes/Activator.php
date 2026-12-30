@@ -184,16 +184,23 @@ class Activator {
 			FrontendAuth::instance()->register_rewrite_rule();
 		}
 
-		// npm / CLI login is enabled by default on fresh installs.
-		// add_option() is idempotent — it fails silently if the row already
-		// exists, so operators who explicitly stored `false` (unchecked
-		// + saved) keep their choice; only sites with no stored row pick
-		// up the new default. register_setting()'s metadata default in
-		// SettingsMenu.php stays `false` so the PHPUnit assertion at
-		// tests/phpunit/Admin/SettingsMenuTest.php:81 still holds — the
-		// row-is-always-present-after-activation invariant is what makes
-		// the runtime behaviour "enabled by default".
-		add_option( 'acrossai_mcp_npm_login_enabled', 1 );
+		// npm / CLI login is NOT seeded here, deliberately. The flow mints an
+		// Application Password for whichever logged-in user approves it, and
+		// the FrontendAuth consent-surface exception (Constitution §III
+		// condition (c), cited in public/Partials/FrontendAuth.php) is only
+		// satisfied while the operator switch is default-OFF. Seeding `1`
+		// turned that switch ON for every activated site and made the
+		// documented default a fiction. The stored default is now the
+		// absence of a row, which `get_option( …, false )` and
+		// register_setting()'s `false` both read as disabled.
+		//
+		// Dropping the seed fixes fresh installs and NOTHING ELSE — every site
+		// that ever activated an older build still holds the seeded `1`, and an
+		// upgrade does not re-run this file. The one-shot below is what reaches
+		// those sites. It runs here for a reactivation and on `admin_init` for
+		// an in-place update; after the CliAuthLog table above, because it reads
+		// that table for evidence of real use.
+		CliLoginSeedRemediation::maybe_run();
 
 		flush_rewrite_rules();
 	}

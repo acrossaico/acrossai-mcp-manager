@@ -228,11 +228,11 @@ final class GeminiConnectorProfile extends \AcrossAI_MCP_Manager\Includes\Connec
 	 * @return bool
 	 * @since 0.6.0
 	 */
-	public function matches_dcr_client( string $client_name, array $redirect_uris ): bool {
-		if ( self::dcr_matches_by_host( $redirect_uris, self::DCR_HOSTS ) ) {
-			return true;
-		}
-		return (bool) preg_match( '/\bgemini\b/i', $client_name );
+	public function matches_dcr_client( string $client_name, array $redirect_uris ): bool { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- Attribution is host-based; the self-declared name is not evidence of identity.
+		// Host only. The name-only fallback that used to sit here let any DCR
+		// client calling itself "Gemini" inherit this slug and its consent
+		// branding, and skip the OTHER bucket's approval gate.
+		return self::dcr_matches_by_host( $redirect_uris, self::DCR_HOSTS );
 	}
 
 	/**

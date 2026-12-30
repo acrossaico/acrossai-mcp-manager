@@ -109,7 +109,11 @@ final class AuthorizationController {
 		}
 
 		if ( ! self::is_valid_resource( $params['resource'] ) ) {
-			self::redirect_error( $params['redirect_uri'], 'invalid_target', 'The resource parameter must name a URL on this site.', $params['state'] );
+			// Naming "a URL on this site" sent every operator hunting the host
+			// when the path is what fails: the value has to be one MCP server's
+			// endpoint, which is what the WWW-Authenticate challenge and the
+			// protected-resource document both advertise.
+			self::redirect_error( $params['redirect_uri'], 'invalid_target', 'The resource parameter must name an MCP server endpoint on this site.', $params['state'] );
 		}
 
 		if ( ! is_user_logged_in() ) {
@@ -132,6 +136,32 @@ final class AuthorizationController {
 			);
 		}
 
+		// Connector, admin-approval and Access-Control gates. Lifted out of
+		// this method so the POST handler enforces exactly the same set — the
+		// consent form is not a trust boundary, and a gate that lived only
+		// here was skippable by posting straight to /authorize.
+		self::assert_authorize_gates_or_die( $client, $params );
+
+		self::render_consent( $client, $params );
+		exit;
+	}
+
+	/**
+	 * Apply the connector, admin-approval and Access-Control gates, OR
+	 * redirect/render a refusal and exit.
+	 *
+	 * Shared by GET and POST. The consent screen is rendered by this plugin
+	 * but submitted by the browser, so a gate enforced only on the GET path
+	 * is enforced only against clients that choose to walk through it: a POST
+	 * straight to `/authorize` reached the auth-code mint without ever
+	 * consulting the connector toggle, the admin-approval list or the F015
+	 * role rules. Both handlers call this before anything is issued.
+	 *
+	 * @param ClientRow             $client The client row resolved from the request.
+	 * @param array<string, string> $params Sanitized authorize params.
+	 * @return int The MCP server row id the request resolved to, or 0.
+	 */
+	private static function assert_authorize_gates_or_die( ClientRow $client, array $params ): int {
 		// Server-wide connector gate. Prior to the Settings consolidation this
 		// block was per-slug and guarded by `'' !== $slug_for_settings`, which
 		// meant DCR clients that didn't match Claude/ChatGPT/Grok (e.g. Gemini)
@@ -266,8 +296,7 @@ final class AuthorizationController {
 			}
 		}
 
-		self::render_consent( $client, $params );
-		exit;
+		return $server_id_for_settings;
 	}
 
 	/**
@@ -280,7 +309,13 @@ final class AuthorizationController {
 	public function handle_post(): void {
 		self::apply_rate_limit();
 
-		if ( ! isset( $_POST['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( (string) $_POST['_wpnonce'] ) ), self::NONCE_ACTION ) ) {
+		// The nonce action is derived from the submitted request, so the params
+		// have to be read before the nonce can be checked. Reading is not
+		// acting — nothing below the check runs until it passes.
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified immediately below.
+		$params = self::sanitize_authorize_params( $_POST );
+
+		if ( ! isset( $_POST['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( (string) $_POST['_wpnonce'] ) ), self::nonce_action( $params ) ) ) {
 			MessagePage::render(
 				403,
 				__( 'Session expired', 'acrossai-mcp-manager' ),
@@ -290,9 +325,6 @@ final class AuthorizationController {
 			);
 		}
 
-		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified above.
-		$params = self::sanitize_authorize_params( $_POST );
-
 		// S9 — re-validate every param from DB, DO NOT trust hidden inputs alone.
 		$client = self::resolve_client_or_die( $params['client_id'], $params['resource'] );
 		self::assert_redirect_uri_or_die( $client, $params['redirect_uri'] );
@@ -301,7 +333,7 @@ final class AuthorizationController {
 			self::redirect_error( $params['redirect_uri'], 'invalid_request', 'PKCE S256 required', $params['state'] );
 		}
 		if ( ! self::is_valid_resource( $params['resource'] ) ) {
-			self::redirect_error( $params['redirect_uri'], 'invalid_target', 'Invalid resource', $params['state'] );
+			self::redirect_error( $params['redirect_uri'], 'invalid_target', 'The resource parameter must name an MCP server endpoint on this site.', $params['state'] );
 		}
 		if ( ! is_user_logged_in() ) {
 			// Unlike GET (which bounces to wp-login and resumes), a POST's
@@ -332,12 +364,17 @@ final class AuthorizationController {
 			self::redirect_error( $params['redirect_uri'], 'invalid_request', 'Missing or invalid authorize_action', $params['state'] );
 		}
 
-		// F032 (T038) — resolve server_id from the RFC 8707 `resource` param at
-		// authorize time (reuse `server_id_from_client_and_resource` — same
-		// route-matching walk already used by the connector-settings gate above).
-		// Persist onto the auth_code so TokenController can inherit it at
+		// The same connector, admin-approval and Access-Control gates the GET
+		// path applies. They used to run only before the consent screen, which
+		// made them advisory: a POST carrying its own params reached the mint
+		// below with none of them consulted.
+		//
+		// F032 (T038) — the gates resolve server_id from the RFC 8707 `resource`
+		// param at authorize time (the same route-matching walk the
+		// connector-settings gate needs), so the auth code is stamped with what
+		// they were evaluated against. TokenController inherits it at
 		// code-exchange without re-parsing the resource URL.
-		$server_id_for_auth_code = self::server_id_from_client_and_resource( $client, $params['resource'] );
+		$server_id_for_auth_code = self::assert_authorize_gates_or_die( $client, $params );
 
 		// Approve — mint an auth code, redirect with code + state + iss.
 		$issued = AuthCodeRepository::create(
@@ -373,6 +410,34 @@ final class AuthorizationController {
 		CacheHeaders::send_no_store();
 		wp_redirect( $callback ); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- Redirect target byte-validated against client's registered URIs.
 		exit;
+	}
+
+	/**
+	 * The consent nonce action for ONE authorization request.
+	 *
+	 * `NONCE_ACTION` on its own is a single action for the whole site, valid
+	 * for a user for as long as the tick lasts and against any request body.
+	 * `handle_post` re-reads client_id, resource and redirect_uri from that
+	 * body, so one token minted on one consent screen approved whatever
+	 * request a later POST happened to carry — a different client, a
+	 * different server, a different PKCE challenge.
+	 *
+	 * Binding the action to the request's own parameters makes the token
+	 * usable only for the consent it was rendered with. The parts are
+	 * length-prefixed so a `|` inside `state` cannot make one request's
+	 * parameters serialize as another's.
+	 *
+	 * @param array<string, string> $params Sanitized authorize params.
+	 * @return string
+	 */
+	private static function nonce_action( array $params ): string {
+		$bound = '';
+		foreach ( array( 'client_id', 'resource', 'redirect_uri', 'code_challenge', 'state' ) as $key ) {
+			$value  = (string) ( $params[ $key ] ?? '' );
+			$bound .= strlen( $value ) . ':' . $value . '|';
+		}
+
+		return self::NONCE_ACTION . '_' . hash( 'sha256', $bound );
 	}
 
 	/**
@@ -564,7 +629,25 @@ final class AuthorizationController {
 	}
 
 	/**
-	 * True iff $resource_url names a URL on this site (or loopback for dev).
+	 * True iff $resource_url names an MCP server endpoint on this site (or on
+	 * loopback for dev).
+	 *
+	 * Scheme and host alone are NOT enough. This method used to stop there, so
+	 * `?resource=https://site/wp-json` validated — and the value rides verbatim
+	 * onto the auth code and both tokens, where `TokenValidator` treated the
+	 * stored path as the audience. A grant for a bare prefix was therefore a
+	 * bearer credential for every REST route beneath it (`/wp/v2/users`,
+	 * `/wp/v2/plugins`) as the consenting user, with every MCP-layer gate
+	 * bypassed because the request never reached an MCP route. The path has to
+	 * resolve to one server row for the audience to mean anything.
+	 *
+	 * The loopback allowance is likewise scoped to a site that is ITSELF on
+	 * loopback. It never compared the host to the site at all, so
+	 * `http://localhost/wp-json/<ns>/<route>` was a consentable audience on a
+	 * production site — inert, because no request to that production site ever
+	 * carries a loopback host, but still a grant naming a host that is not this
+	 * site. A developer whose `home_url()` is `http://localhost:8080` keeps the
+	 * cross-loopback-host latitude the allowance was added for.
 	 *
 	 * @param string $resource_url Candidate resource URL from `?resource=` param.
 	 * @return bool
@@ -582,20 +665,34 @@ final class AuthorizationController {
 		$scheme = strtolower( (string) $parts['scheme'] );
 		$host   = strtolower( (string) $parts['host'] );
 
-		if ( in_array( $host, array( '127.0.0.1', 'localhost', '::1' ), true ) ) {
-			return in_array( $scheme, array( 'http', 'https' ), true );
-		}
+		$loopback_hosts = array( '127.0.0.1', 'localhost', '::1' );
+		$site_host      = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
 
-		if ( 'https' !== $scheme ) {
-			// Allow http for local dev where home_url() may be http.
-			$site_parts = wp_parse_url( home_url() );
-			if ( ! is_array( $site_parts ) || strtolower( (string) ( $site_parts['scheme'] ?? '' ) ) !== $scheme ) {
+		if ( in_array( $host, $loopback_hosts, true ) ) {
+			if ( ! in_array( $site_host, $loopback_hosts, true ) ) {
+				return false;
+			}
+			if ( ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
+				return false;
+			}
+		} else {
+			if ( 'https' !== $scheme ) {
+				// Allow http for local dev where home_url() may be http.
+				$site_parts = wp_parse_url( home_url() );
+				if ( ! is_array( $site_parts ) || strtolower( (string) ( $site_parts['scheme'] ?? '' ) ) !== $scheme ) {
+					return false;
+				}
+			}
+
+			if ( ! hash_equals( $site_host, $host ) ) {
 				return false;
 			}
 		}
 
-		$site_host = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
-		return hash_equals( $site_host, $host );
+		// The path must name a server row. `DiscoveryController::is_known_resource()`
+		// already gates the protected-resource document on the same test, so a
+		// resource that fails here never had metadata to be discovered through.
+		return self::server_id_from_resource( $resource_url ) > 0;
 	}
 
 	/**
@@ -656,22 +753,43 @@ final class AuthorizationController {
 			? ConnectorProfileRegistry::instance()->get_profile( $client->connector_slug )
 			: null;
 
+		// An unattributed client gets a FIXED heading. It used to be built
+		// from `client_name`, so a registration that called itself "Claude"
+		// still headed this page with "Claude wants to connect to your
+		// site" — the same sentence the real profile renders, in the
+		// identical wording, missing only an icon nobody is looking for.
+		// Self-declared text is not allowed to be the subject of our
+		// sentence; it is shown below as what the client calls itself,
+		// labelled, where no claim of ours stands behind it.
 		$branding = null !== $profile
 			? $profile->get_consent_branding()
 			: array(
-				'heading'             => sprintf(
-					/* translators: %s: client name */
-					__( '%s wants to connect to your site', 'acrossai-mcp-manager' ),
-					'' !== $client->client_name ? $client->client_name : __( 'An application', 'acrossai-mcp-manager' )
-				),
+				'heading'             => __( 'An application wants to connect to your site', 'acrossai-mcp-manager' ),
 				'subtitle'            => __( 'This will allow the application to access the MCP tools you have exposed on this server.', 'acrossai-mcp-manager' ),
 				'permissions_bullets' => array(),
 			);
 
 		$connector_icon = null !== $profile ? $profile->get_icon_url() : '';
-		$client_name    = $client->client_name;
-		$current_user   = wp_get_current_user();
-		$post_url       = home_url( '/authorize' );
+		// Rendered only for an unattributed client, and only as a quoted,
+		// labelled claim — never as the heading.
+		$client_name = null === $profile ? $client->client_name : '';
+
+		// The host the authorization code actually leaves to. Naming the raw
+		// redirect_uri was not enough: a reader scanning
+		// `https://claude.ai@evil.test/cb` sees `claude.ai`, while the
+		// userinfo delimiter makes the host `evil.test` — which is where the
+		// code goes. `wp_parse_url()` answers the same question the HTTP
+		// client will, so the template leads with its answer. Empty only for
+		// a URI with no authority at all, where the template falls back to
+		// the full string.
+		$redirect_host = '';
+		if ( '' !== ( $params['redirect_uri'] ?? '' ) ) {
+			$redirect_host = (string) wp_parse_url( (string) $params['redirect_uri'], PHP_URL_HOST );
+		}
+
+		$current_user = wp_get_current_user();
+		$post_url     = home_url( '/authorize' );
+		$nonce_action = self::nonce_action( $params );
 
 		CacheHeaders::send_no_store();
 		header( 'Content-Type: text/html; charset=utf-8' );
@@ -779,19 +897,26 @@ final class AuthorizationController {
 	 * absent (base plugin missing or pre-Feature-021), returns 0 so callers
 	 * can degrade cleanly instead of PHP-fatal.
 	 *
+	 * Matches the server route EXACTLY (trailing slash aside). A sub-path used
+	 * to resolve too, on the assumption that an MCP transport may address one.
+	 * It may not: `HttpTransport::register_routes()` registers a single route
+	 * per server. The allowance instead handed `is_valid_resource()` a whole
+	 * subtree of consentable audiences — and since neither side of the audience
+	 * comparison normalizes dot segments, `…/<route>/../../../wp-admin/admin-ajax.php`
+	 * resolved to a server row here and then byte-matched a request whose raw
+	 * `REQUEST_URI` carried the same segments, which Apache leaves un-collapsed
+	 * while serving the collapsed target. `rest_route_path()` closes that half;
+	 * this one removes the subtree it was reached through.
+	 *
 	 * @param string $resource_url The `?resource=` query parameter (already validated by is_valid_resource).
 	 * @return int Server row id, or 0 if not resolvable.
 	 * @since 0.5.2 (F007)
 	 */
 	public static function server_id_from_resource( string $resource_url ): int {
-		if ( '' === $resource_url ) {
-			return 0;
-		}
-		$resource_path = (string) wp_parse_url( $resource_url, PHP_URL_PATH );
+		$resource_path = self::rest_route_path( $resource_url );
 		if ( '' === $resource_path ) {
 			return 0;
 		}
-		$resource_path = rtrim( $resource_path, '/' );
 
 		if ( ! class_exists( '\\AcrossAI_MCP_Manager\\Includes\\Database\\MCPServer\\Query' ) ) {
 			return 0;
@@ -808,12 +933,11 @@ final class AuthorizationController {
 			if ( '' === $route ) {
 				continue;
 			}
-			$server_url  = rest_url( trailingslashit( $namespace ) . $route );
-			$server_path = rtrim( (string) wp_parse_url( $server_url, PHP_URL_PATH ), '/' );
+			$server_path = self::rest_route_path( rest_url( trailingslashit( $namespace ) . $route ) );
 			if ( '' === $server_path ) {
 				continue;
 			}
-			if ( $resource_path === $server_path || 0 === strpos( $resource_path, $server_path . '/' ) ) {
+			if ( hash_equals( $server_path, $resource_path ) ) {
 				return (int) $server_row->id;
 			}
 		}
@@ -821,26 +945,89 @@ final class AuthorizationController {
 	}
 
 	/**
-	 * F024 helper — for a DCR-registered client (connector_slug empty),
-	 * walk the registered profiles asking `matches_dcr_client` until one
-	 * claims it. Returns the slug of the first claiming profile or ''.
+	 * The REST route path a URL identifies, in the one form both sides of an
+	 * audience comparison can be byte-compared in — or '' when the URL cannot
+	 * be compared safely at all.
+	 *
+	 * Two things the raw `path` component gets wrong:
+	 *
+	 *  - Plain permalinks. `rest_url()` returns
+	 *    `https://site/?rest_route=/<ns>/<route>`, whose path is just `/`. Read
+	 *    the path alone and every server row became unresolvable on that
+	 *    configuration, so `/authorize` answered `invalid_target` for every
+	 *    request and OAuth was unavailable outright. WordPress itself resolves
+	 *    `rest_route` from `$_GET` ahead of the rewrite's own query var, so it
+	 *    is read first here too: on a pretty-permalink site
+	 *    `/wp-json/<ns>/<route>?rest_route=/wp/v2/users` serves the CORE route,
+	 *    and the path alone would have named the MCP one.
+	 *  - Dot segments. `TokenValidator::current_request_url()` builds from the
+	 *    raw `REQUEST_URI`, which Apache leaves un-collapsed while serving the
+	 *    collapsed target, so `…/<route>/../../../wp-admin/admin-ajax.php` could
+	 *    byte-match a stored resource carrying the same segments. Nothing
+	 *    legitimate sends them, so a `.` or `..` segment makes the URL
+	 *    incomparable rather than something to collapse and then trust.
+	 *
+	 * @param string $url Absolute or root-relative URL.
+	 * @return string Route path without a trailing slash, or '' when unusable.
+	 * @since 0.4.11
+	 */
+	public static function rest_route_path( string $url ): string {
+		if ( '' === $url ) {
+			return '';
+		}
+
+		$parts = wp_parse_url( $url );
+		if ( ! is_array( $parts ) ) {
+			return '';
+		}
+
+		$path = isset( $parts['path'] ) ? (string) $parts['path'] : '';
+
+		if ( ! empty( $parts['query'] ) ) {
+			$query = array();
+			wp_parse_str( (string) $parts['query'], $query );
+			if ( isset( $query['rest_route'] ) && is_string( $query['rest_route'] ) && '' !== $query['rest_route'] ) {
+				$path = '/' . ltrim( $query['rest_route'], '/' );
+			}
+		}
+
+		$path = rtrim( $path, '/' );
+		if ( '' === $path ) {
+			return '';
+		}
+
+		// Decode BEFORE splitting, not per segment: the server decodes before it
+		// collapses the path while `REQUEST_URI` keeps the escapes, so both
+		// `%2e%2e` and a separator smuggled in as `%2f` have to be seen.
+		foreach ( explode( '/', rawurldecode( $path ) ) as $segment ) {
+			if ( '.' === $segment || '..' === $segment ) {
+				return '';
+			}
+		}
+
+		return $path;
+	}
+
+	/**
+	 * F024 helper — for a DCR-registered client (connector_slug empty), ask
+	 * the registry which profile the registration belongs to.
+	 *
+	 * This used to walk the profiles here with its own copy of the rule,
+	 * taking the first that claimed the redirect_uri SET. That is the same
+	 * any-member match the registration endpoint used, so a registration
+	 * carrying a vendor callback and a stranger's was read as the vendor's
+	 * at BOTH ends — and tightening only the endpoint would have left this
+	 * one handing the slug straight back. One rule, in
+	 * `ConnectorProfileRegistry::attribute_dcr_client()`, asked from both.
 	 *
 	 * @param ClientRow $client The client row being consulted.
 	 * @return string
 	 */
 	private static function infer_slug_from_dcr_client( ClientRow $client ): string {
-		$profiles = ConnectorProfileRegistry::instance()->get_profiles();
-		if ( empty( $profiles ) ) {
-			return '';
-		}
-		$redirect_uris = $client->decoded_redirect_uris();
-		$name          = (string) $client->client_name;
-		foreach ( $profiles as $profile ) {
-			if ( $profile->matches_dcr_client( $name, $redirect_uris ) ) {
-				return $profile->get_slug();
-			}
-		}
-		return '';
+		return ConnectorProfileRegistry::instance()->attribute_dcr_client(
+			(string) $client->client_name,
+			$client->decoded_redirect_uris()
+		);
 	}
 
 	/**

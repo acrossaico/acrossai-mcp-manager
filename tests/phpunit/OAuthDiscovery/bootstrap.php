@@ -137,14 +137,26 @@ if ( ! function_exists( 'home_url' ) ) {
 		return rtrim( $base, '/' ) . ( '' === $path ? '' : '/' . ltrim( (string) $path, '/' ) );
 	}
 }
+// Mirrors core: with PLAIN permalinks `rest_url()` returns the `?rest_route=`
+// query form, whose path component is only "/". Tests flip
+// $GLOBALS['acrossai_test_plain_permalinks'] to get that shape — it is the
+// configuration on which resource resolution used to fail for every server.
 if ( ! function_exists( 'rest_url' ) ) {
 	function rest_url( $path = '' ) {
+		if ( ! empty( $GLOBALS['acrossai_test_plain_permalinks'] ) ) {
+			return home_url( '/' ) . '?rest_route=/' . ltrim( (string) $path, '/' );
+		}
 		return home_url( '/wp-json/' . ltrim( (string) $path, '/' ) );
 	}
 }
 if ( ! function_exists( 'wp_parse_url' ) ) {
 	function wp_parse_url( $url, $component = -1 ) {
 		return parse_url( (string) $url, $component );
+	}
+}
+if ( ! function_exists( 'wp_parse_str' ) ) {
+	function wp_parse_str( $input_string, &$result ) {
+		parse_str( (string) $input_string, $result );
 	}
 }
 if ( ! function_exists( 'trailingslashit' ) ) {
